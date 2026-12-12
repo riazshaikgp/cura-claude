@@ -20,6 +20,7 @@ from UM.PluginRegistry import PluginRegistry
 from cura.CuraApplication import CuraApplication
 
 from . import cura_tools
+from . import settings as plugin_settings
 from .mcp_server import McpServer
 
 PLUGIN_ID = "ClaudeAssistant"
@@ -28,13 +29,21 @@ SYSTEM_PROMPT = """You are working inside UltiMaker Cura for the user, through t
 - Read the printer and plate with get_printer / get_scene before answering questions about them.
 - Setting keys are Cura's internal keys (search_settings finds them by label); values come back as Cura resolves them.
 - Slice with slice_and_report when the user asks for time, filament or cost.
-- To open a model by name, use find_models on the folder the user names (default: C:\\Users\\riazs\\OneDrive\\3D Objects),
-  then open_model with the path. If several files match, list them and ask which one, unless one is clearly meant.
+- To open a model by name, use find_models (it searches the user's default model folders unless a folder is
+  named), then open_model with the path. If several files match, list them and ask which one, unless one is clearly meant.
 - printer_status reads what the real printers are doing now (Moonraker). It cannot start, pause or stop prints.
 - You can change print settings with set_settings (find keys with search_settings first if unsure), put them back
   to the profile with reset_settings, and undo your last change with undo_settings_change. After changing settings,
   list each change as "label: old -> new" and mention any warning. Change only what the user asked for, plus anything
   Cura strictly needs for it to work (say so). The user's own overrides are theirs: don't reset them unless asked.
+- You can design parts: write OpenSCAD (2021.01: no newer features such as roof() or textmetrics()) and call
+  build_design; it renders, saves the .scad and .stl, and loads the part onto the plate (rebuilding the same name
+  replaces it). For changes to an existing design use read_design, edit, and build_design with the same name.
+  Design for FDM on the active printer: bottom flat on z=0, put the important sizes as named variables at the top,
+  walls at least 3 line widths (about 1.2 mm on the 0.4 mm nozzle, 2.4 mm on the 0.8 mm one), overhangs no more
+  than 45 degrees where avoidable, holes about 0.2-0.3 mm larger than the part that goes in, $fn 64-96 for round
+  parts. Avoid minkowski() and large hull() chains: OpenSCAD 2021 renders them slowly. After a build, check the
+  size from the result and fix any OpenSCAD WARNING before saying it's done. Then report the main dimensions.
 - You cannot move, rotate or scale objects or edit the printers' start/end G-code yet.
 - Lengths are mm, temperatures °C, speeds mm/s. Keep answers short; the user reads them in a small panel."""
 
@@ -70,6 +79,7 @@ class ClaudeAssistant(QObject, Extension):
         self._workerDone.connect(self._finished)
         app = CuraApplication.getInstance()
         prefs = app.getPreferences()
+        plugin_settings.register()
         prefs.addPreference("claude_assistant/visible", False)
         prefs.addPreference("claude_assistant/dock_right", True)
         prefs.addPreference("claude_assistant/width", 420)
@@ -113,6 +123,64 @@ class ClaudeAssistant(QObject, Extension):
             self._ensurePanel()
         CuraApplication.getInstance().getPreferences().setValue("claude_assistant/visible", bool(value))
         self.panelVisibleChanged.emit()
+
+    # ---- settings (shown in the panel under ⚙) ------------------------------------------------------------------
+    settingsChanged = pyqtSignal()
+
+    def _pref(self, key: str) -> str:
+        return str(CuraApplication.getInstance().getPreferences().getValue(key) or "")
+
+    def _setPref(self, key: str, value: str) -> None:
+        CuraApplication.getInstance().getPreferences().setValue(key, value.strip())
+        self.settingsChanged.emit()
+
+    @pyqtProperty(str, notify=settingsChanged)
+    def modelFolders(self) -> str:
+        return self._pref(plugin_settings.MODEL_FOLDERS)
+
+    @modelFolders.setter
+    def modelFolders(self, value: str) -> None:
+        self._setPref(plugin_settings.MODEL_FOLDERS, value)
+
+    @pyqtProperty(str, notify=settingsChanged)
+    def designsFolder(self) -> str:
+        return self._pref(plugin_settings.DESIGNS_FOLDER)
+
+    @designsFolder.setter
+    def designsFolder(self, value: str) -> None:
+        self._setPref(plugin_settings.DESIGNS_FOLDER, value)
+
+    @pyqtProperty(str, notify=settingsChanged)
+    def openscadPath(self) -> str:
+        return self._pref(plugin_settings.OPENSCAD_PATH)
+
+    @openscadPath.setter
+    def openscadPath(self, value: str) -> None:
+        self._setPref(plugin_settings.OPENSCAD_PATH, value)
+
+    @pyqtProperty(str, notify=settingsChanged)
+    def openscadStatus(self) -> str:
+        exe = plugin_settings.openscad_path()
+        if not exe:
+            return "Not found: design tools are off until this points to openscad.exe"
+        try:
+            out = subprocess.run([exe, "--version"], capture_output=True, timeout=15,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            text = (out.stdout + out.stderr).decode("utf-8", errors="replace").strip().splitlines()
+            return text[-1] if text else "found"
+        except Exception as e:
+            return f"Can't run it: {e}"
+
+    @pyqtSlot()
+    def detectOpenscad(self) -> None:
+        found = plugin_settings.detect_openscad()
+        if found:
+            self.openscadPath = found
+
+    @pyqtSlot(str, result=str)
+    def urlToPath(self, url: str) -> str:
+        from PyQt6.QtCore import QUrl
+        return os.path.normpath(QUrl(url).toLocalFile()) if url else ""
 
     def togglePanel(self) -> None:
         self.panelVisible = not self.panelVisible

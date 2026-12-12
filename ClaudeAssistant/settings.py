@@ -1,0 +1,76 @@
+"""The plugin's own settings, kept in Cura's preferences (cura.cfg, section [claude_assistant]).
+
+- model_folders: folders Claude searches for models when no folder is named (one per line)
+- designs_folder: where build_design saves its OpenSCAD scripts and STL files
+- openscad_path: OpenSCAD's openscad.exe (or openscad.com); found automatically on first start if installed
+"""
+import os
+import shutil
+from typing import List, Optional
+
+PREFIX = "claude_assistant/"
+MODEL_FOLDERS = PREFIX + "model_folders"
+DESIGNS_FOLDER = PREFIX + "designs_folder"
+OPENSCAD_PATH = PREFIX + "openscad_path"
+
+
+def _prefs():
+    from cura.CuraApplication import CuraApplication
+    return CuraApplication.getInstance().getPreferences()
+
+
+def _default_model_folder() -> str:
+    home = os.path.expanduser("~")
+    for candidate in (os.path.join(home, "OneDrive", "3D Objects"), os.path.join(home, "3D Objects"),
+                      os.path.join(home, "Documents")):
+        if os.path.isdir(candidate):
+            return candidate
+    return home
+
+
+def detect_openscad() -> str:
+    candidates = [shutil.which("openscad") or ""]
+    for base in (os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", "")):
+        if base:
+            candidates += [os.path.join(base, "OpenSCAD", "openscad.exe"),
+                           os.path.join(base, "OpenSCAD (Nightly)", "openscad.exe")]
+    return next((c for c in candidates if c and os.path.isfile(c)), "")
+
+
+def register() -> None:
+    """Add the preferences (Cura keeps saved values), then fill in anything still empty."""
+    prefs = _prefs()
+    prefs.addPreference(MODEL_FOLDERS, "")
+    prefs.addPreference(DESIGNS_FOLDER, "")
+    prefs.addPreference(OPENSCAD_PATH, "")
+    if not str(prefs.getValue(MODEL_FOLDERS) or "").strip():
+        prefs.setValue(MODEL_FOLDERS, _default_model_folder())
+    if not str(prefs.getValue(DESIGNS_FOLDER) or "").strip():
+        prefs.setValue(DESIGNS_FOLDER, os.path.join(model_folders()[0], "Claude designs"))
+    if not str(prefs.getValue(OPENSCAD_PATH) or "").strip():
+        found = detect_openscad()
+        if found:
+            prefs.setValue(OPENSCAD_PATH, found)
+
+
+def _clean(path: str) -> str:
+    return os.path.normpath(os.path.expandvars(os.path.expanduser(path.strip().strip('"')))) if path.strip() else ""
+
+
+def model_folders() -> List[str]:
+    raw = str(_prefs().getValue(MODEL_FOLDERS) or "")
+    folders = [_clean(p) for p in raw.replace(";", "\n").splitlines()]
+    return [f for f in folders if f] or [_default_model_folder()]
+
+
+def designs_folder() -> str:
+    return _clean(str(_prefs().getValue(DESIGNS_FOLDER) or "")) or os.path.join(model_folders()[0], "Claude designs")
+
+
+def openscad_path() -> Optional[str]:
+    """The OpenSCAD executable to run, preferring the console build (openscad.com) next to openscad.exe."""
+    path = _clean(str(_prefs().getValue(OPENSCAD_PATH) or ""))
+    if not path or not os.path.isfile(path):
+        return None
+    console = os.path.splitext(path)[0] + ".com"
+    return console if os.path.isfile(console) else path

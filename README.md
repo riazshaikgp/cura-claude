@@ -11,6 +11,10 @@ are served by an MCP server inside the plugin on 127.0.0.1 (random port, per-ses
 
 Tools: `get_printer`, `get_scene`, `get_settings`, `search_settings`, `slice_and_report`; `set_settings`,
 `reset_settings`, `undo_settings_change` (user-changes layer only, Cura's hard limits enforced, no `machine_*`);
-`find_models`, `open_model`; `printer_status` (Moonraker, read-only).
+`find_models`, `open_model`; `printer_status` (Moonraker, read-only); `build_design`, `read_design`, `list_designs`
+(OpenSCAD: Claude writes the script, the plugin renders it with a time limit and loads the STL).
+
+Settings (panel → ⚙ Settings, stored in cura.cfg `[claude_assistant]`): default model folders, designs folder,
+OpenSCAD location (found automatically when installed in Program Files).
 Planned: move/scale/rotate/replace models, start/end G-code (with confirmation).
 Needs Claude Code signed in on the command line (`claude auth login`).

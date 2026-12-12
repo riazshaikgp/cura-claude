@@ -8,6 +8,7 @@ x to the right, y to the back, z up (Cura's scene uses y up and z towards the fr
 import json
 import os
 import re
+import subprocess
 import threading
 import time
 import urllib.parse
@@ -20,6 +21,8 @@ from UM.Backend.Backend import BackendState
 from UM.Scene.Iterator.DepthFirstIterator import DepthFirstIterator
 from UM.Scene.Selection import Selection
 from cura.CuraApplication import CuraApplication
+
+from . import settings as plugin_settings
 
 MAIN_THREAD_TIMEOUT = 60
 
@@ -387,30 +390,38 @@ def _model_extensions() -> List[str]:
 
 
 def find_models(args: Dict[str, Any]) -> Dict[str, Any]:
-    folder = os.path.expandvars(os.path.expanduser(str(args.get("folder") or "").strip().strip('"')))
-    if not folder or not os.path.isdir(folder):
-        raise ValueError(f"not a folder: {folder or '(none given)'}")
+    given = str(args.get("folder") or "").strip().strip('"')
+    folders = [os.path.expandvars(os.path.expanduser(given))] if given else plugin_settings.model_folders()
+    for f in folders:
+        if given and not os.path.isdir(f):
+            raise ValueError(f"not a folder: {f}")
     words = [w for w in re.split(r"[\s_\-.]+", str(args.get("name", "")).lower()) if w]
     limit = int(args.get("limit", 30))
     exts = tuple(_model_extensions())
-    hits, scanned = [], 0
-    for root, dirs, files in os.walk(folder):
-        dirs[:] = [d for d in dirs if not d.startswith(".")]
-        for f in files:
-            scanned += 1
-            if scanned > 20000:
-                break
-            if not f.lower().endswith(exts):
-                continue
-            flat = re.sub(r"[\s_\-.]+", " ", f.lower())
-            if all(w in flat for w in words):
-                p = os.path.join(root, f)
-                st = os.stat(p)
-                hits.append({"path": p, "size_mb": round(st.st_size / 1e6, 2),
-                             "modified": time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime))})
+    hits, scanned, missing = [], 0, []
+    for folder in folders:
+        if not os.path.isdir(folder):
+            missing.append(folder)
+            continue
+        for root, dirs, files in os.walk(folder):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            for f in files:
+                scanned += 1
+                if scanned > 40000:
+                    break
+                if not f.lower().endswith(exts):
+                    continue
+                flat = re.sub(r"[\s_\-.]+", " ", f.lower())
+                if all(w in flat for w in words):
+                    p = os.path.join(root, f)
+                    st = os.stat(p)
+                    hits.append({"path": p, "size_mb": round(st.st_size / 1e6, 2),
+                                 "modified": time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime))})
     hits.sort(key=lambda h: h["modified"], reverse=True)
-    return {"folder": folder, "name": args.get("name", ""), "match_count": len(hits), "matches": hits[:limit],
-            "openable_types": list(exts)}
+    out = {"searched": folders, "name": args.get("name", ""), "match_count": len(hits), "matches": hits[:limit]}
+    if missing:
+        out["missing_folders"] = missing
+    return out
 
 
 def open_model(args: Dict[str, Any]) -> Dict[str, Any]:
@@ -441,6 +452,105 @@ def open_model(args: Dict[str, Any]) -> Dict[str, Any]:
     time.sleep(1.0)  # the nodes are placed on the plate just after fileLoaded
     scene = get_scene({})
     return {"opened": path, "plate": scene}
+
+
+# ---- designing with OpenSCAD -------------------------------------------------------------------------------------
+# Claude writes an OpenSCAD script; the plugin saves it as <designs folder>\<name>.scad, runs only OpenSCAD on it
+# (no shell, time limit) to make <name>.stl, and loads that onto the plate, replacing the previous build of the
+# same design in place.
+
+def _design_name(raw: str) -> str:
+    name = re.sub(r"[^A-Za-z0-9 _\-]+", "", str(raw or "")).strip().replace(" ", "_")[:60]
+    if not name:
+        raise ValueError("give the design a short name, e.g. 'pipe_bracket_25mm'")
+    return name
+
+
+def _nodes_named(file_name: str):
+    return [n for n in _objects() if n.getName() == file_name]
+
+
+def build_design(args: Dict[str, Any]) -> Dict[str, Any]:
+    exe = plugin_settings.openscad_path()
+    if not exe:
+        raise RuntimeError("OpenSCAD isn't set up: set its location in the Claude panel's settings (⚙)")
+    name = _design_name(args.get("name"))
+    source = str(args.get("scad") or "")
+    if not source.strip():
+        raise ValueError("give the OpenSCAD source in 'scad'")
+    folder = plugin_settings.designs_folder()
+    os.makedirs(folder, exist_ok=True)
+    scad, stl = os.path.join(folder, name + ".scad"), os.path.join(folder, name + ".stl")
+    tmp = stl + ".building.stl"
+    with open(scad, "w", encoding="utf-8", newline="\n") as f:
+        f.write(source)
+    timeout = min(float(args.get("timeout_s", 240)), 900)
+    started = time.time()
+    try:
+        proc = subprocess.run([exe, "-o", tmp, scad], cwd=folder, stdin=subprocess.DEVNULL, capture_output=True,
+                              timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"OpenSCAD took longer than {timeout:.0f} s; simplify the model (fewer $fn, fewer "
+                           f"minkowski/hull operations) or raise timeout_s")
+    log = (proc.stdout + proc.stderr).decode("utf-8", errors="replace")
+    messages = [l.strip() for l in log.splitlines() if l.strip().startswith(("ERROR", "WARNING", "ECHO", "TRACE"))]
+    if proc.returncode != 0 or not os.path.isfile(tmp) or os.path.getsize(tmp) == 0:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise RuntimeError("OpenSCAD failed:\n" + ("\n".join(messages) or log[-1500:]))
+    os.replace(tmp, stl)
+    build_s = round(time.time() - started, 1)
+
+    # Replace an earlier build of this design on the plate, keeping its place.
+    file_name = name + ".stl"
+    old_pos = None
+    if args.get("replace", True):
+        def remove_old():
+            from UM.Operations.RemoveSceneNodeOperation import RemoveSceneNodeOperation
+            nodes = _nodes_named(file_name)
+            pos = nodes[0].getWorldPosition() if nodes else None
+            for n in nodes:
+                RemoveSceneNodeOperation(n).push()
+            return pos
+        old_pos = on_main(remove_old)
+
+    result = open_model({"path": stl})
+
+    if old_pos is not None:
+        def put_back():
+            from UM.Math.Vector import Vector
+            for n in _nodes_named(file_name):
+                p = n.getWorldPosition()
+                n.setPosition(Vector(old_pos.x, p.y, old_pos.z))
+        on_main(put_back)
+        result["plate"] = get_scene({})
+    return {"design": name, "scad": scad, "stl": stl, "build_seconds": build_s,
+            "replaced_previous": old_pos is not None, "openscad_messages": messages[-30:], **result}
+
+
+def read_design(args: Dict[str, Any]) -> Dict[str, Any]:
+    name = _design_name(args.get("name"))
+    folder = plugin_settings.designs_folder()
+    scad = os.path.join(folder, name + ".scad")
+    if not os.path.isfile(scad):
+        have = sorted(f[:-5] for f in os.listdir(folder) if f.endswith(".scad")) if os.path.isdir(folder) else []
+        raise ValueError(f"no design '{name}'. Saved designs: {', '.join(have) or 'none'}")
+    with open(scad, encoding="utf-8") as f:
+        return {"design": name, "scad_path": scad, "scad": f.read()}
+
+
+def list_designs(_args: Dict[str, Any]) -> Dict[str, Any]:
+    folder = plugin_settings.designs_folder()
+    items = []
+    if os.path.isdir(folder):
+        for f in os.listdir(folder):
+            if f.endswith(".scad"):
+                p = os.path.join(folder, f)
+                items.append({"design": f[:-5], "modified": time.strftime("%Y-%m-%d %H:%M",
+                                                                           time.localtime(os.path.getmtime(p))),
+                              "has_stl": os.path.isfile(p[:-5] + ".stl")})
+    items.sort(key=lambda i: i["modified"], reverse=True)
+    return {"folder": folder, "designs": items}
 
 
 def _moonraker_instances() -> Dict[str, Dict[str, Any]]:
@@ -569,13 +679,32 @@ TOOLS = [
       "description": "Undo the most recent set_settings or reset_settings call (repeatable, this Cura session only).",
       "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}, undo_settings_change),
     ({"name": "find_models",
-      "description": "Search a folder (and its subfolders) for model files Cura can open whose file name contains all the "
-                     "given words. Newest first. Use it to turn a name like 'shell stand' into a file path.",
+      "description": "Search for model files Cura can open whose file name contains all the given words, newest "
+                     "first. Without a folder it searches the user's default model folders (set in the panel's "
+                     "settings). Use it to turn a name like 'shell stand' into a file path.",
       "inputSchema": {"type": "object", "properties": {
-          "folder": {"type": "string", "description": "Folder to search, e.g. C:\\Users\\riazs\\OneDrive\\3D Objects"},
+          "folder": {"type": "string", "description": "A specific folder to search instead of the defaults"},
           "name": {"type": "string", "description": "Words that must appear in the file name (empty = list all)"},
           "limit": {"type": "integer", "description": "Max matches (default 30)"}},
-          "required": ["folder"], "additionalProperties": False}}, find_models),
+          "additionalProperties": False}}, find_models),
+    ({"name": "build_design",
+      "description": "Design a part: save OpenSCAD source as <name>.scad in the designs folder, render it to "
+                     "<name>.stl with OpenSCAD 2021.01 and load it onto Cura's plate. Building the same name again "
+                     "replaces the previous build on the plate in the same place. Units are mm; the part's bottom "
+                     "should sit on z=0. Returns OpenSCAD's ERROR/WARNING/ECHO lines, the build time and the plate.",
+      "inputSchema": {"type": "object", "properties": {
+          "name": {"type": "string", "description": "Short file-safe name, e.g. 'pipe_bracket_25mm'"},
+          "scad": {"type": "string", "description": "Complete OpenSCAD source"},
+          "replace": {"type": "boolean", "description": "Replace an earlier build with this name on the plate (default true)"},
+          "timeout_s": {"type": "number", "description": "Give up after this many seconds (default 240, max 900)"}},
+          "required": ["name", "scad"], "additionalProperties": False}}, build_design),
+    ({"name": "read_design",
+      "description": "The saved OpenSCAD source of a design, to change it (then build_design with the same name).",
+      "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}},
+                      "required": ["name"], "additionalProperties": False}}, read_design),
+    ({"name": "list_designs",
+      "description": "Designs saved in the designs folder, newest first.",
+      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}, list_designs),
     ({"name": "open_model",
       "description": "Load a model file onto Cura's build plate (added to what is already there; .3mf projects load as "
                      "models only, never replacing the printer or profile). Returns the plate afterwards.",

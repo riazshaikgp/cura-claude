@@ -3,6 +3,7 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
+import QtQuick.Dialogs
 
 import UM 1.5 as UM
 import Cura 1.0 as Cura
@@ -12,6 +13,7 @@ Rectangle
     id: panel
     objectName: "claudeAssistantPanel"
 
+    property bool showSettings: false
     property bool dockRight: UM.Preferences.getValue("claude_assistant/dock_right")
     property int margin: UM.Theme.getSize("default_margin").width
     // Room for Cura's own controls: the tool bar on the left, the slice panel / object list at the bottom.
@@ -98,7 +100,13 @@ Rectangle
             }
             Cura.TertiaryButton
             {
+                text: panel.showSettings ? "Chat" : "⚙ Settings"
+                onClicked: panel.showSettings = !panel.showSettings
+            }
+            Cura.TertiaryButton
+            {
                 text: "New"
+                visible: !panel.showSettings
                 enabled: !manager.busy && manager.inConversation
                 onClicked: manager.newConversation()
             }
@@ -109,65 +117,192 @@ Rectangle
             }
         }
 
+
+        // ---- settings ----------------------------------------------------------------------------------------
         ScrollView
         {
+            visible: panel.showSettings
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
+            contentWidth: availableWidth
 
-            TextArea
+            ColumnLayout
             {
-                id: logView
-                readOnly: true
-                selectByMouse: true
-                wrapMode: TextEdit.Wrap
-                textFormat: TextEdit.PlainText
-                font: UM.Theme.getFont("default")
-                color: UM.Theme.getColor("text")
-                text: manager.log.length > 0 ? manager.log
-                      : "Ask about the printer, the plate or the settings, ask Claude to change settings, "
-                        + "open a model by name, or ask what a printer is doing.\n"
-                        + "Example: \"Make this stronger: 5 walls and 40% gyroid infill, then slice it.\""
-                onTextChanged: cursorPosition = length
-                background: Rectangle { color: UM.Theme.getColor("detail_background"); radius: 3 }
+                width: parent.width
+                spacing: UM.Theme.getSize("default_margin").height
+
+                UM.Label { text: "Model folders"; font: UM.Theme.getFont("default_bold") }
+                UM.Label
+                {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: "Where Claude looks for models when you don't name a folder. One folder per line; subfolders are searched too."
+                    color: UM.Theme.getColor("text_inactive")
+                }
+                TextArea
+                {
+                    id: foldersField
+                    Layout.fillWidth: true
+                    Layout.minimumHeight: 80 * screenScaleFactor
+                    wrapMode: TextEdit.NoWrap
+                    selectByMouse: true
+                    text: manager.modelFolders
+                    onEditingFinished: manager.modelFolders = text
+                    background: Rectangle { color: UM.Theme.getColor("detail_background"); radius: 3 }
+                }
+                Cura.SecondaryButton
+                {
+                    text: "Add folder…"
+                    onClicked: modelFolderDialog.open()
+                }
+
+                UM.Label { text: "Designs folder"; font: UM.Theme.getFont("default_bold") }
+                UM.Label
+                {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: "Where Claude saves the OpenSCAD scripts (.scad) and models (.stl) it designs."
+                    color: UM.Theme.getColor("text_inactive")
+                }
+                RowLayout
+                {
+                    Layout.fillWidth: true
+                    TextField
+                    {
+                        Layout.fillWidth: true
+                        selectByMouse: true
+                        text: manager.designsFolder
+                        onEditingFinished: manager.designsFolder = text
+                    }
+                    Cura.SecondaryButton { text: "Browse…"; onClicked: designsFolderDialog.open() }
+                }
+
+                UM.Label { text: "OpenSCAD"; font: UM.Theme.getFont("default_bold") }
+                UM.Label
+                {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: "openscad.exe, used to build Claude's designs."
+                    color: UM.Theme.getColor("text_inactive")
+                }
+                RowLayout
+                {
+                    Layout.fillWidth: true
+                    TextField
+                    {
+                        Layout.fillWidth: true
+                        selectByMouse: true
+                        text: manager.openscadPath
+                        onEditingFinished: manager.openscadPath = text
+                    }
+                    Cura.SecondaryButton { text: "Browse…"; onClicked: openscadDialog.open() }
+                    Cura.SecondaryButton { text: "Find"; onClicked: manager.detectOpenscad() }
+                }
+                UM.Label
+                {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: manager.openscadStatus
+                    color: UM.Theme.getColor("text_inactive")
+                }
             }
         }
 
-        UM.Label
+        FolderDialog
         {
-            Layout.fillWidth: true
-            visible: manager.busy
-            text: "Claude is working…"
-            color: UM.Theme.getColor("text_inactive")
+            id: modelFolderDialog
+            title: "Add a model folder"
+            onAccepted:
+            {
+                var path = manager.urlToPath(selectedFolder.toString())
+                var current = manager.modelFolders.trim()
+                manager.modelFolders = current.length > 0 ? current + "\n" + path : path
+                foldersField.text = manager.modelFolders
+            }
+        }
+        FolderDialog
+        {
+            id: designsFolderDialog
+            title: "Designs folder"
+            onAccepted: manager.designsFolder = manager.urlToPath(selectedFolder.toString())
+        }
+        FileDialog
+        {
+            id: openscadDialog
+            title: "Find openscad.exe"
+            nameFilters: ["OpenSCAD (openscad.exe openscad.com)", "Programs (*.exe)"]
+            onAccepted: manager.openscadPath = manager.urlToPath(selectedFile.toString())
         }
 
-        RowLayout
+        // ---- chat ---------------------------------------------------------------------------------------------
+        ColumnLayout
         {
+            visible: !panel.showSettings
             Layout.fillWidth: true
-            spacing: UM.Theme.getSize("narrow_margin").width
+            Layout.fillHeight: true
+            spacing: UM.Theme.getSize("default_margin").height
 
-            TextField
+            ScrollView
             {
-                id: promptField
                 Layout.fillWidth: true
-                placeholderText: manager.inConversation ? "Follow-up…" : "Ask Claude…"
-                selectByMouse: true
-                enabled: !manager.busy
-                onAccepted: sendButton.clicked()
-                Keys.onEscapePressed: focus = false
+                Layout.fillHeight: true
+                clip: true
+
+                TextArea
+                {
+                    id: logView
+                    readOnly: true
+                    selectByMouse: true
+                    wrapMode: TextEdit.Wrap
+                    textFormat: TextEdit.PlainText
+                    font: UM.Theme.getFont("default")
+                    color: UM.Theme.getColor("text")
+                    text: manager.log.length > 0 ? manager.log
+                          : "Ask about the printer, the plate or the settings, ask Claude to change settings, "
+                            + "open a model by name, or ask what a printer is doing.\n"
+                            + "Examples: \"Make this stronger: 5 walls and 40% gyroid infill, then slice it.\"  \"Design a wall hook for a 25 mm rail.\""
+                    onTextChanged: cursorPosition = length
+                    background: Rectangle { color: UM.Theme.getColor("detail_background"); radius: 3 }
+                }
             }
-            Cura.PrimaryButton
+
+            UM.Label
             {
-                id: sendButton
-                text: "Send"
-                enabled: !manager.busy && promptField.text.trim().length > 0
-                onClicked: { manager.send(promptField.text); promptField.text = ""; promptField.forceActiveFocus() }
-            }
-            Cura.SecondaryButton
-            {
-                text: "Stop"
+                Layout.fillWidth: true
                 visible: manager.busy
-                onClicked: manager.stop()
+                text: "Claude is working…"
+                color: UM.Theme.getColor("text_inactive")
+            }
+
+            RowLayout
+            {
+                Layout.fillWidth: true
+                spacing: UM.Theme.getSize("narrow_margin").width
+
+                TextField
+                {
+                    id: promptField
+                    Layout.fillWidth: true
+                    placeholderText: manager.inConversation ? "Follow-up…" : "Ask Claude…"
+                    selectByMouse: true
+                    enabled: !manager.busy
+                    onAccepted: sendButton.clicked()
+                    Keys.onEscapePressed: focus = false
+                }
+                Cura.PrimaryButton
+                {
+                    id: sendButton
+                    text: "Send"
+                    enabled: !manager.busy && promptField.text.trim().length > 0
+                    onClicked: { manager.send(promptField.text); promptField.text = ""; promptField.forceActiveFocus() }
+                }
+                Cura.SecondaryButton
+                {
+                    text: "Stop"
+                    visible: manager.busy
+                    onClicked: manager.stop()
+                }
             }
         }
     }

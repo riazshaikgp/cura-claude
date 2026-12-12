@@ -13,11 +13,6 @@ You can only act through the `cura` tools (no files, shell or web). Keep replies
 Prints go to the printers through Cura's MoonrakerConnection plugin, not through you. `printer_status` only reads
 them (what's printing, progress, temperatures); it can't start, pause or stop anything.
 
-Models usually live in `C:\Users\riazs\OneDrive\3D Objects`: use `find_models` there when the user names a model
-without a folder, then `open_model`.
-
-## Habits
-
-- Check `get_printer` first: the active printer decides nozzle, quality and the user's overrides.
-- Say which printer an answer applies to.
-- When the user asks for a change you cannot make yet, list the exact setting keys and values you would use.
+Models: `find_models` without a folder searches the user's default model folders (set in the panel's ⚙ Settings;
+`C:\Users\riazs\OneDrive\3D Objects` to start with). Designs you build are saved in the designs folder
+(`…\3D Objects\Claude designs` by default) as `<name>.scad` + `<name>.stl`; `list_designs` / `read_design` find them.
