@@ -142,6 +142,30 @@ class ClaudeAssistant(QObject, Extension):
     def modelFolders(self, value: str) -> None:
         self._setPref(plugin_settings.MODEL_FOLDERS, value)
 
+    @pyqtProperty("QStringList", notify=settingsChanged)
+    def modelFolderList(self):
+        return [f.strip() for f in self.modelFolders.replace(";", "\n").splitlines() if f.strip()]
+
+    @pyqtSlot(str)
+    def addModelFolder(self, path: str) -> None:
+        path = path.strip().strip('"')
+        if not path:
+            return
+        folders = self.modelFolderList
+        if os.path.normcase(os.path.normpath(path)) not in [os.path.normcase(os.path.normpath(f)) for f in folders]:
+            self.modelFolders = "\n".join(folders + [os.path.normpath(path)])
+
+    @pyqtSlot(int)
+    def removeModelFolder(self, index: int) -> None:
+        folders = self.modelFolderList
+        if 0 <= index < len(folders):
+            del folders[index]
+            self.modelFolders = "\n".join(folders)
+
+    @pyqtSlot(str, result=bool)
+    def folderExists(self, path: str) -> bool:
+        return os.path.isdir(path)
+
     @pyqtProperty(str, notify=settingsChanged)
     def designsFolder(self) -> str:
         return self._pref(plugin_settings.DESIGNS_FOLDER)

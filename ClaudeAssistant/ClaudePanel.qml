@@ -137,24 +137,62 @@ Rectangle
                 {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
-                    text: "Where Claude looks for models when you don't name a folder. One folder per line; subfolders are searched too."
+                    text: "Where Claude looks for models when you don't name a folder. Subfolders are searched too."
                     color: UM.Theme.getColor("text_inactive")
                 }
-                TextArea
+                Repeater
                 {
-                    id: foldersField
-                    Layout.fillWidth: true
-                    Layout.minimumHeight: 80 * screenScaleFactor
-                    wrapMode: TextEdit.NoWrap
-                    selectByMouse: true
-                    text: manager.modelFolders
-                    onEditingFinished: manager.modelFolders = text
-                    background: Rectangle { color: UM.Theme.getColor("detail_background"); radius: 3 }
+                    model: manager.modelFolderList
+                    delegate: RowLayout
+                    {
+                        Layout.fillWidth: true
+                        UM.Label
+                        {
+                            Layout.fillWidth: true
+                            text: modelData
+                            elide: Text.ElideMiddle
+                            color: manager.folderExists(modelData) ? UM.Theme.getColor("text") : UM.Theme.getColor("error")
+                            UM.ToolTip
+                            {
+                                visible: folderHover.containsMouse
+                                text: manager.folderExists(modelData) ? modelData : modelData + " (folder not found)"
+                            }
+                            MouseArea { id: folderHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+                        }
+                        Cura.TertiaryButton
+                        {
+                            text: "Remove"
+                            onClicked: manager.removeModelFolder(index)
+                        }
+                    }
                 }
-                Cura.SecondaryButton
+                UM.Label
                 {
-                    text: "Add folder…"
-                    onClicked: modelFolderDialog.open()
+                    visible: manager.modelFolderList.length === 0
+                    text: "No folders yet."
+                    color: UM.Theme.getColor("text_inactive")
+                }
+                RowLayout
+                {
+                    Layout.fillWidth: true
+                    Cura.TextField
+                    {
+                        id: newFolderField
+                        Layout.fillWidth: true
+                        placeholderText: "Type or paste a folder path"
+                        onAccepted: { manager.addModelFolder(text); text = "" }
+                    }
+                    Cura.SecondaryButton
+                    {
+                        text: "Add"
+                        enabled: newFolderField.text.trim().length > 0
+                        onClicked: { manager.addModelFolder(newFolderField.text); newFolderField.text = "" }
+                    }
+                    Cura.SecondaryButton
+                    {
+                        text: "Browse…"
+                        onClicked: modelFolderDialog.open()
+                    }
                 }
 
                 UM.Label { text: "Designs folder"; font: UM.Theme.getFont("default_bold") }
@@ -168,10 +206,9 @@ Rectangle
                 RowLayout
                 {
                     Layout.fillWidth: true
-                    TextField
+                    Cura.TextField
                     {
                         Layout.fillWidth: true
-                        selectByMouse: true
                         text: manager.designsFolder
                         onEditingFinished: manager.designsFolder = text
                     }
@@ -189,10 +226,9 @@ Rectangle
                 RowLayout
                 {
                     Layout.fillWidth: true
-                    TextField
+                    Cura.TextField
                     {
                         Layout.fillWidth: true
-                        selectByMouse: true
                         text: manager.openscadPath
                         onEditingFinished: manager.openscadPath = text
                     }
@@ -213,13 +249,7 @@ Rectangle
         {
             id: modelFolderDialog
             title: "Add a model folder"
-            onAccepted:
-            {
-                var path = manager.urlToPath(selectedFolder.toString())
-                var current = manager.modelFolders.trim()
-                manager.modelFolders = current.length > 0 ? current + "\n" + path : path
-                foldersField.text = manager.modelFolders
-            }
+            onAccepted: manager.addModelFolder(manager.urlToPath(selectedFolder.toString()))
         }
         FolderDialog
         {
@@ -280,12 +310,11 @@ Rectangle
                 Layout.fillWidth: true
                 spacing: UM.Theme.getSize("narrow_margin").width
 
-                TextField
+                Cura.TextField
                 {
                     id: promptField
                     Layout.fillWidth: true
                     placeholderText: manager.inConversation ? "Follow-up…" : "Ask Claude…"
-                    selectByMouse: true
                     enabled: !manager.busy
                     onAccepted: sendButton.clicked()
                     Keys.onEscapePressed: focus = false
