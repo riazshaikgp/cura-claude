@@ -28,8 +28,11 @@ SYSTEM_PROMPT = """You are working inside UltiMaker Cura for the user, through t
 - Read the printer and plate with get_printer / get_scene before answering questions about them.
 - Setting keys are Cura's internal keys (search_settings finds them by label); values come back as Cura resolves them.
 - Slice with slice_and_report when the user asks for time, filament or cost.
-- You cannot change anything yet: this version of the plugin is read-only apart from slicing. If asked to change
-  something, say exactly which settings you would change and to what, so the user can do it or wait for the next version.
+- To open a model by name, use find_models on the folder the user names (default: C:\\Users\\riazs\\OneDrive\\3D Objects),
+  then open_model with the path. If several files match, list them and ask which one, unless one is clearly meant.
+- printer_status reads what the real printers are doing now (Moonraker). It cannot start, pause or stop prints.
+- You cannot change settings, move or scale objects, or edit G-code yet. If asked, say exactly which settings you
+  would change and to what, so the user can do it or wait for the next version.
 - Lengths are mm, temperatures °C, speeds mm/s. Keep answers short; the user reads them in a small panel."""
 
 
@@ -70,7 +73,13 @@ class ClaudeAssistant(QObject, Extension):
             if self._view is None:
                 Logger.log("e", "Claude Assistant: could not create the panel")
                 return
+            # A tool window owned by Cura's main window: floats above Cura, minimises with it, no taskbar entry.
+            main = CuraApplication.getInstance().getMainWindow()
+            if main is not None:
+                self._view.setTransientParent(main)
         self._view.show()
+        self._view.raise_()
+        self._view.requestActivate()
 
     @pyqtProperty(str, notify=logChanged)
     def log(self) -> str:

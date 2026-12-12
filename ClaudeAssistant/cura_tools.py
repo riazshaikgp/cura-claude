@@ -1,12 +1,20 @@
-"""The Cura tools Claude can call. Step 1: read the printer, plate and settings, and slice.
+"""The Cura tools Claude can call: read the printer, plate and settings, slice, find and open model files, and read
+the real printers' live status from Moonraker (read-only).
 
 Every tool runs its Cura work on Qt's main thread (Cura's scene and settings are not thread-safe); the MCP server
 thread waits for the result. Coordinates are reported in the printer's frame, in mm, relative to the plate centre:
 x to the right, y to the back, z up (Cura's scene uses y up and z towards the front).
 """
+import json
+import os
+import re
 import threading
 import time
+import urllib.parse
+import urllib.request
 from typing import Any, Callable, Dict, List
+
+from PyQt6.QtCore import QUrl
 
 from UM.Backend.Backend import BackendState
 from UM.Scene.Iterator.DepthFirstIterator import DepthFirstIterator
@@ -195,6 +203,134 @@ def slice_and_report(args: Dict[str, Any]) -> Dict[str, Any]:
     return on_main(report)
 
 
+def _model_extensions() -> List[str]:
+    """File extensions Cura can open as models (from its mesh readers), without G-code."""
+    def work():
+        types = _app().getMeshFileHandler().getSupportedFileTypesRead()
+        return sorted({"." + ext.lower().lstrip(".") for ext in types.keys()} - {".gcode", ".gz", ".ufp", ".bfb", ".g"})
+    return on_main(work)
+
+
+def find_models(args: Dict[str, Any]) -> Dict[str, Any]:
+    folder = os.path.expandvars(os.path.expanduser(str(args.get("folder") or "").strip().strip('"')))
+    if not folder or not os.path.isdir(folder):
+        raise ValueError(f"not a folder: {folder or '(none given)'}")
+    words = [w for w in re.split(r"[\s_\-.]+", str(args.get("name", "")).lower()) if w]
+    limit = int(args.get("limit", 30))
+    exts = tuple(_model_extensions())
+    hits, scanned = [], 0
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for f in files:
+            scanned += 1
+            if scanned > 20000:
+                break
+            if not f.lower().endswith(exts):
+                continue
+            flat = re.sub(r"[\s_\-.]+", " ", f.lower())
+            if all(w in flat for w in words):
+                p = os.path.join(root, f)
+                st = os.stat(p)
+                hits.append({"path": p, "size_mb": round(st.st_size / 1e6, 2),
+                             "modified": time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime))})
+    hits.sort(key=lambda h: h["modified"], reverse=True)
+    return {"folder": folder, "name": args.get("name", ""), "match_count": len(hits), "matches": hits[:limit],
+            "openable_types": list(exts)}
+
+
+def open_model(args: Dict[str, Any]) -> Dict[str, Any]:
+    path = os.path.abspath(os.path.expandvars(os.path.expanduser(str(args.get("path", "")).strip().strip('"'))))
+    if not os.path.isfile(path):
+        raise ValueError(f"no such file: {path} (use find_models to look it up)")
+    if not path.lower().endswith(tuple(_model_extensions())):
+        raise ValueError(f"Cura can't open {os.path.splitext(path)[1] or 'this file'} as a model")
+    loaded = threading.Event()
+    target = os.path.normcase(path)
+
+    def on_loaded(file_name):
+        if os.path.normcase(os.path.abspath(file_name)) == target:
+            loaded.set()
+
+    def start():
+        app = _app()
+        app.fileLoaded.connect(on_loaded)
+        # Project files (.3mf) load as models only: they must not replace the user's printer or profile.
+        app.readLocalFile(QUrl.fromLocalFile(path), project_mode="open_as_model", add_to_recent_files=True)
+
+    on_main(start)
+    try:
+        if not loaded.wait(float(args.get("timeout_s", 120))):
+            raise TimeoutError("Cura did not finish loading the file (it may still be loading, or it failed; see Cura)")
+    finally:
+        on_main(lambda: _app().fileLoaded.disconnect(on_loaded))
+    time.sleep(1.0)  # the nodes are placed on the plate just after fileLoaded
+    scene = get_scene({})
+    return {"opened": path, "plate": scene}
+
+
+def _moonraker_instances() -> Dict[str, Dict[str, Any]]:
+    """Printers set up in Cura's MoonrakerConnection plugin: {cura printer name: {url, api_key}}."""
+    raw = on_main(lambda: _app().getPreferences().getValue("moonraker/instances"))
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else (raw or {})
+    except ValueError:
+        data = {}
+    return {name: {"url": (cfg.get("url") or "").rstrip("/"), "api_key": cfg.get("api_key") or ""}
+            for name, cfg in data.items() if cfg.get("url")}
+
+
+def _moonraker_get(url: str, api_key: str) -> Dict[str, Any]:
+    req = urllib.request.Request(url, headers={"X-Api-Key": api_key} if api_key else {})
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _fmt_secs(s: float) -> str:
+    s = int(max(0, s))
+    return f"{s // 3600} h {s % 3600 // 60:02d} min"
+
+
+def printer_status(args: Dict[str, Any]) -> Dict[str, Any]:
+    instances = _moonraker_instances()
+    if not instances:
+        raise RuntimeError("no printers are set up in Cura's Moonraker connection")
+    want = str(args.get("printer", "")).lower().strip()
+    chosen = {n: c for n, c in instances.items()
+              if not want or want in n.lower() or want in urllib.parse.urlparse(c["url"]).hostname.lower()}
+    if not chosen:
+        raise ValueError(f"no printer matches '{want}'; known: {', '.join(instances)}")
+    query = ("/printer/objects/query?webhooks&print_stats&display_status&virtual_sdcard"
+             "&extruder=temperature,target&heater_bed=temperature,target")
+    out = {}
+    for name, cfg in chosen.items():
+        host = urllib.parse.urlparse(cfg["url"]).hostname
+        try:
+            st = _moonraker_get(cfg["url"] + query, cfg["api_key"])["result"]["status"]
+        except Exception as e:
+            out[name] = {"host": host, "reachable": False, "error": str(e)}
+            continue
+        ps, ds, vs = st.get("print_stats", {}), st.get("display_status", {}), st.get("virtual_sdcard", {})
+        progress = ds.get("progress") or vs.get("progress") or 0
+        info = ps.get("info") or {}
+        entry = {
+            "host": host, "reachable": True,
+            "klipper": st.get("webhooks", {}).get("state"),
+            "state": ps.get("state"),  # standby / printing / paused / complete / cancelled / error
+            "file": ps.get("filename") or None,
+            "progress_pct": round(progress * 100, 1),
+            "layer": f'{info.get("current_layer")}/{info.get("total_layer")}' if info.get("total_layer") else None,
+            "printing_for": _fmt_secs(ps.get("print_duration", 0)) if ps.get("filename") else None,
+            "filament_used_m": round((ps.get("filament_used") or 0) / 1000, 2),
+            "nozzle_c": {"now": round(st.get("extruder", {}).get("temperature", 0), 1), "target": st.get("extruder", {}).get("target")},
+            "bed_c": {"now": round(st.get("heater_bed", {}).get("temperature", 0), 1), "target": st.get("heater_bed", {}).get("target")},
+            "message": ds.get("message") or ps.get("message") or None,
+        }
+        if ps.get("state") == "printing" and progress > 0.02:
+            entry["time_left_estimate"] = _fmt_secs(ps.get("print_duration", 0) / progress - ps.get("print_duration", 0))
+        out[name] = entry
+    return {"printers": out}
+
+
 TOOLS = [
     ({"name": "get_printer",
       "description": "The active printer in Cura: name, build volume, quality profile, layer height, and per extruder the "
@@ -221,6 +357,28 @@ TOOLS = [
       "inputSchema": {"type": "object", "properties": {
           "timeout_s": {"type": "number", "description": "Give up after this many seconds (default 300)"}},
           "additionalProperties": False}}, slice_and_report),
+    ({"name": "find_models",
+      "description": "Search a folder (and its subfolders) for model files Cura can open whose file name contains all the "
+                     "given words. Newest first. Use it to turn a name like 'shell stand' into a file path.",
+      "inputSchema": {"type": "object", "properties": {
+          "folder": {"type": "string", "description": "Folder to search, e.g. C:\\Users\\riazs\\OneDrive\\3D Objects"},
+          "name": {"type": "string", "description": "Words that must appear in the file name (empty = list all)"},
+          "limit": {"type": "integer", "description": "Max matches (default 30)"}},
+          "required": ["folder"], "additionalProperties": False}}, find_models),
+    ({"name": "open_model",
+      "description": "Load a model file onto Cura's build plate (added to what is already there; .3mf projects load as "
+                     "models only, never replacing the printer or profile). Returns the plate afterwards.",
+      "inputSchema": {"type": "object", "properties": {
+          "path": {"type": "string", "description": "Full path of the file"},
+          "timeout_s": {"type": "number", "description": "Wait this long for loading (default 120)"}},
+          "required": ["path"], "additionalProperties": False}}, open_model),
+    ({"name": "printer_status",
+      "description": "Live status of the real printers through Moonraker (read-only): Klipper state, print state, file, "
+                     "progress, layer, time printing and estimated time left, temperatures. Optionally one printer, matched "
+                     "by Cura name or host name (e.g. 'e3s1pro', 'max').",
+      "inputSchema": {"type": "object", "properties": {
+          "printer": {"type": "string", "description": "Part of the printer's Cura name or host name; empty = all"}},
+          "additionalProperties": False}}, printer_status),
 ]
 
 TOOL_DEFS = [t for t, _ in TOOLS]

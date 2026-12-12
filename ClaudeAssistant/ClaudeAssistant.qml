@@ -15,7 +15,12 @@ UM.Dialog
     minimumWidth: 360 * screenScaleFactor
     minimumHeight: 320 * screenScaleFactor
     modality: Qt.NonModal
+    // Floating tool window over Cura (not a separate app window), and Enter sends instead of closing it.
+    flags: Qt.Tool | Qt.WindowTitleHint | Qt.WindowCloseButtonHint | Qt.CustomizeWindowHint
+    closeOnAccept: false
     backgroundColor: UM.Theme.getColor("main_background")
+
+    onVisibleChanged: if (visible) promptField.forceActiveFocus()
 
     ColumnLayout
     {
@@ -75,7 +80,7 @@ UM.Dialog
                 id: sendButton
                 text: "Send"
                 enabled: !manager.busy && promptField.text.trim().length > 0
-                onClicked: { manager.send(promptField.text); promptField.text = "" }
+                onClicked: { manager.send(promptField.text); promptField.text = ""; promptField.forceActiveFocus() }
             }
 
             Button
