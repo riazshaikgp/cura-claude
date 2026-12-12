@@ -182,6 +182,15 @@ class ClaudeAssistant(QObject, Extension):
         CuraApplication.getInstance().getPreferences().setValue(plugin_settings.ALLOW_WEB, bool(value))
         self.settingsChanged.emit()
 
+    @pyqtProperty(bool, notify=settingsChanged)
+    def showThinking(self) -> bool:
+        return plugin_settings.show_thinking()
+
+    @showThinking.setter
+    def showThinking(self, value: bool) -> None:
+        CuraApplication.getInstance().getPreferences().setValue(plugin_settings.SHOW_THINKING, bool(value))
+        self.settingsChanged.emit()
+
     @pyqtProperty(str, notify=settingsChanged)
     def designsFolder(self) -> str:
         return self._pref(plugin_settings.DESIGNS_FOLDER)
@@ -304,7 +313,8 @@ class ClaudeAssistant(QObject, Extension):
             "type": "http", "url": self._server.url, "headers": {"Authorization": f"Bearer {self._server.token}"}}}})
         web_tools = "WebSearch,WebFetch" if plugin_settings.allow_web() else ""
         cmd = [claude, "-p", prompt, "--output-format", "stream-json", "--verbose",
-               "--include-partial-messages", "--thinking-display", "summarized",
+               "--include-partial-messages",
+               "--thinking-display", "summarized" if plugin_settings.show_thinking() else "omitted",
                "--mcp-config", mcp_config, "--strict-mcp-config",
                "--tools", web_tools, "--allowedTools", ",".join(["mcp__cura"] + ([web_tools] if web_tools else [])),
                "--append-system-prompt", SYSTEM_PROMPT]
@@ -367,7 +377,7 @@ class ClaudeAssistant(QObject, Extension):
                 self._stream_rows = {}
             elif t == "content_block_start":
                 block = e.get("content_block") or {}
-                if block.get("type") in ("text", "thinking"):
+                if block.get("type") == "text" or (block.get("type") == "thinking" and plugin_settings.show_thinking()):
                     row = self._add("assistant" if block["type"] == "text" else "thinking", "", "streaming")
                     self._stream_rows[e.get("index")] = [row, ""]
                     if self._current_msg:
@@ -394,7 +404,7 @@ class ClaudeAssistant(QObject, Extension):
                     self._tool_rows[block.get("id")] = row
                 elif not streamed and bt == "text" and block.get("text", "").strip():
                     self._add("assistant", block["text"].strip())
-                elif not streamed and bt == "thinking" and block.get("thinking", "").strip():
+                elif not streamed and bt == "thinking" and block.get("thinking", "").strip() and plugin_settings.show_thinking():
                     self._add("thinking", block["thinking"].strip())
         elif kind == "user":
             for block in (ev.get("message") or {}).get("content", []):

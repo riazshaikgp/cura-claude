@@ -215,6 +215,21 @@ Rectangle
                     Cura.SecondaryButton { text: "Browse…"; onClicked: designsFolderDialog.open() }
                 }
 
+                UM.Label { text: "Chat"; font: UM.Theme.getFont("default_bold") }
+                UM.CheckBox
+                {
+                    text: "Show Claude's thinking"
+                    checked: manager.showThinking
+                    onClicked: manager.showThinking = checked
+                }
+                UM.Label
+                {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: "A short summary of Claude's reasoning, folded under its reply. Turning it off also hides it in the current chat."
+                    color: UM.Theme.getColor("text_inactive")
+                }
+
                 UM.Label { text: "Web"; font: UM.Theme.getFont("default_bold") }
                 UM.CheckBox
                 {
@@ -332,7 +347,7 @@ Rectangle
                     anchors.fill: parent
                     anchors.margins: UM.Theme.getSize("narrow_margin").width
                     clip: true
-                    spacing: UM.Theme.getSize("default_margin").height
+                    spacing: 0
                     model: chatModel
                     boundsBehavior: Flickable.StopAtBounds
                     ScrollBar.vertical: UM.ScrollBar { }
@@ -344,6 +359,9 @@ Rectangle
                     {
                         width: ListView.view.width - UM.Theme.getSize("default_margin").width
                         property var msg: model
+                        active: model.kind !== "thinking" || manager.showThinking
+                        visible: active
+                        height: active && item ? item.height + UM.Theme.getSize("default_margin").height : 0
                         property int row: index
                         sourceComponent: model.kind === "user" ? userMsg
                                        : model.kind === "assistant" ? assistantMsg
