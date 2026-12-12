@@ -12,7 +12,11 @@ are served by an MCP server inside the plugin on 127.0.0.1 (random port, per-ses
 Tools: `get_printer`, `get_scene`, `get_settings`, `search_settings`, `slice_and_report`; `set_settings`,
 `reset_settings`, `undo_settings_change` (user-changes layer only, Cura's hard limits enforced, no `machine_*`);
 `find_models`, `open_model`; `printer_status` (Moonraker, read-only); `build_design`, `read_design`, `list_designs`
-(OpenSCAD: Claude writes the script, the plugin renders it with a time limit and loads the STL).
+(OpenSCAD: Claude writes the script, the plugin renders it with a time limit, loads the STL, and renders iso/front/top
+previews that appear in the chat and are sent back to Claude so it can check its own design).
+
+The chat streams Claude's reply and its summarised thinking (collapsible) as they are written, shows each tool call
+with its result (✓ / ✗), and renders Markdown.
 
 Settings (panel → ⚙ Settings, stored in cura.cfg `[claude_assistant]`): default model folders, designs folder, web search
 (Claude Code's WebSearch/WebFetch, on by default),

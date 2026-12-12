@@ -459,6 +459,34 @@ def open_model(args: Dict[str, Any]) -> Dict[str, Any]:
 # (no shell, time limit) to make <name>.stl, and loads that onto the plate, replacing the previous build of the
 # same design in place.
 
+# Set by the plugin: show_image(path, caption) puts a picture into the chat panel (any thread).
+show_image: Optional[Callable[[str, str], None]] = None
+
+PREVIEW_VIEWS = [("iso", "55,0,25", "perspective"), ("front", "90,0,0", "ortho"), ("top", "0,0,0", "ortho")]
+
+
+def _render_previews(exe: str, stl: str, name: str) -> List[str]:
+    """PNG previews of the built STL from three sides (rendering the mesh, not the CSG again: ~0.3 s each)."""
+    folder = os.path.join(os.path.dirname(stl), "previews")
+    os.makedirs(folder, exist_ok=True)
+    wrapper = os.path.join(folder, name + "_view.scad")
+    with open(wrapper, "w", encoding="utf-8") as f:
+        f.write('color("SteelBlue") import("%s");\n' % stl.replace("\\", "/"))
+    paths = []
+    for view, rot, projection in PREVIEW_VIEWS:
+        png = os.path.join(folder, f"{name}_{view}.png")
+        try:
+            subprocess.run([exe, "-o", png, "--imgsize=640,480", f"--camera=0,0,0,{rot},0", "--viewall", "--autocenter",
+                            f"--projection={projection}", "--colorscheme=Tomorrow", wrapper],
+                           cwd=folder, stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except subprocess.TimeoutExpired:
+            continue
+        if os.path.isfile(png) and os.path.getsize(png) > 0:
+            paths.append(png)
+    return paths
+
+
 def _design_name(raw: str) -> str:
     name = re.sub(r"[^A-Za-z0-9 _\-]+", "", str(raw or "")).strip().replace(" ", "_")[:60]
     if not name:
@@ -524,8 +552,14 @@ def build_design(args: Dict[str, Any]) -> Dict[str, Any]:
                 n.setPosition(Vector(old_pos.x, p.y, old_pos.z))
         on_main(put_back)
         result["plate"] = get_scene({})
+    previews = _render_previews(exe, stl, name)
+    if previews and show_image:
+        show_image(previews[0], f"{name} (build {build_s} s)")
     return {"design": name, "scad": scad, "stl": stl, "build_seconds": build_s,
-            "replaced_previous": old_pos is not None, "openscad_messages": messages[-30:], **result}
+            "replaced_previous": old_pos is not None, "openscad_messages": messages[-30:],
+            "previews": "attached: " + ", ".join(v for v, _, _ in PREVIEW_VIEWS[:len(previews)]) +
+                        " (iso perspective, front and top orthographic). Check them against what was asked.",
+            **result, "_images": previews}
 
 
 def read_design(args: Dict[str, Any]) -> Dict[str, Any]:

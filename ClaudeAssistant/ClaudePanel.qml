@@ -288,27 +288,205 @@ Rectangle
             Layout.fillHeight: true
             spacing: UM.Theme.getSize("default_margin").height
 
-            ScrollView
+            ListModel { id: chatModel }
+            Connections
+            {
+                target: manager
+                function onMessageAdded(kind, text, extra)
+                {
+                    chatModel.append({ "kind": kind, "body": text, "extra": extra, "expanded": false })
+                    chatView.stickToEnd()
+                }
+                function onMessageChanged(row, role, value)
+                {
+                    if (row < 0 || row >= chatModel.count) return
+                    chatModel.setProperty(row, role === "text" ? "body" : "extra", value)
+                    chatView.stickToEnd()
+                }
+                function onChatCleared() { chatModel.clear() }
+            }
+
+            Rectangle
             {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                clip: true
+                color: UM.Theme.getColor("detail_background")
+                radius: UM.Theme.getSize("default_radius").width
 
-                TextArea
+                UM.Label
                 {
-                    id: logView
-                    readOnly: true
-                    selectByMouse: true
-                    wrapMode: TextEdit.Wrap
-                    textFormat: TextEdit.PlainText
-                    font: UM.Theme.getFont("default")
-                    color: UM.Theme.getColor("text")
-                    text: manager.log.length > 0 ? manager.log
-                          : "Ask about the printer, the plate or the settings, ask Claude to change settings, "
-                            + "open a model by name, or ask what a printer is doing.\n"
-                            + "Examples: \"Make this stronger: 5 walls and 40% gyroid infill, then slice it.\"  \"Design a wall hook for a 25 mm rail.\""
-                    onTextChanged: cursorPosition = length
-                    background: Rectangle { color: UM.Theme.getColor("detail_background"); radius: 3 }
+                    anchors.fill: parent
+                    anchors.margins: panel.margin
+                    visible: chatModel.count === 0
+                    wrapMode: Text.WordWrap
+                    color: UM.Theme.getColor("text_inactive")
+                    text: "Ask about the printer, the plate or the settings, ask Claude to change settings, "
+                          + "open a model by name, design a part, or ask what a printer is doing.\n\n"
+                          + "Examples:\n• Make this stronger: 5 walls and 40% gyroid infill, then slice it.\n"
+                          + "• Design a wall hook for a 25 mm rail with two 4 mm screw holes."
+                }
+
+                ListView
+                {
+                    id: chatView
+                    anchors.fill: parent
+                    anchors.margins: UM.Theme.getSize("narrow_margin").width
+                    clip: true
+                    spacing: UM.Theme.getSize("default_margin").height
+                    model: chatModel
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: UM.ScrollBar { }
+                    property bool atEnd: true
+                    onMovementEnded: atEnd = atYEnd
+                    function stickToEnd() { if (atEnd) Qt.callLater(positionViewAtEnd) }
+
+                    delegate: Loader
+                    {
+                        width: ListView.view.width - UM.Theme.getSize("default_margin").width
+                        property var msg: model
+                        property int row: index
+                        sourceComponent: model.kind === "user" ? userMsg
+                                       : model.kind === "assistant" ? assistantMsg
+                                       : model.kind === "thinking" ? thinkingMsg
+                                       : model.kind === "tool" ? toolMsg
+                                       : model.kind === "image" ? imageMsg
+                                       : statusMsg
+                    }
+                }
+            }
+
+            Component
+            {
+                id: userMsg
+                Rectangle
+                {
+                    width: parent ? parent.width : 0
+                    height: userText.implicitHeight + 2 * UM.Theme.getSize("default_margin").height
+                    radius: UM.Theme.getSize("default_radius").width
+                    color: UM.Theme.getColor("main_background")
+                    border.width: UM.Theme.getSize("default_lining").width
+                    border.color: UM.Theme.getColor("lining")
+                    TextEdit
+                    {
+                        id: userText
+                        anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter
+                                  margins: UM.Theme.getSize("default_margin").width }
+                        readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap
+                        font: UM.Theme.getFont("default_bold"); color: UM.Theme.getColor("text")
+                        selectionColor: UM.Theme.getColor("text_selection")
+                        text: msg.body
+                    }
+                }
+            }
+
+            Component
+            {
+                id: assistantMsg
+                TextEdit
+                {
+                    width: parent ? parent.width : 0
+                    readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap
+                    textFormat: TextEdit.MarkdownText
+                    font: UM.Theme.getFont("default"); color: UM.Theme.getColor("text")
+                    selectionColor: UM.Theme.getColor("text_selection")
+                    text: msg.body.length > 0 ? msg.body : "…"
+                    onLinkActivated: function(link) { Qt.openUrlExternally(link) }
+                }
+            }
+
+            Component
+            {
+                id: thinkingMsg
+                Column
+                {
+                    width: parent ? parent.width : 0
+                    spacing: UM.Theme.getSize("narrow_margin").height
+                    property bool streaming: msg.extra === "streaming"
+                    property bool open: msg.expanded || streaming
+                    UM.Label
+                    {
+                        width: parent.width
+                        elide: Text.ElideRight
+                        color: UM.Theme.getColor("text_inactive")
+                        font: UM.Theme.getFont("default_italic")
+                        text: (open ? "▾ " : "▸ ") + (streaming ? "Thinking…" : "Thought")
+                              + (!open && msg.body.length > 0 ? ": " + msg.body.split("\n")[0] : "")
+                        MouseArea
+                        {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: chatModel.setProperty(row, "expanded", !msg.expanded)
+                        }
+                    }
+                    TextEdit
+                    {
+                        visible: open && msg.body.length > 0
+                        width: parent.width
+                        leftPadding: UM.Theme.getSize("default_margin").width
+                        readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap
+                        font: UM.Theme.getFont("default_italic"); color: UM.Theme.getColor("text_inactive")
+                        selectionColor: UM.Theme.getColor("text_selection")
+                        text: msg.body
+                    }
+                }
+            }
+
+            Component
+            {
+                id: toolMsg
+                UM.Label
+                {
+                    width: parent ? parent.width : 0
+                    elide: Text.ElideRight
+                    color: msg.extra === "error" ? UM.Theme.getColor("error") : UM.Theme.getColor("text_inactive")
+                    text: (msg.extra === "running" ? "⋯ " : msg.extra === "error" ? "✗ " : "✓ ") + msg.body
+                    UM.ToolTip { visible: toolHover.containsMouse; text: msg.body }
+                    MouseArea { id: toolHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+                }
+            }
+
+            Component
+            {
+                id: imageMsg
+                Column
+                {
+                    width: parent ? parent.width : 0
+                    spacing: UM.Theme.getSize("narrow_margin").height
+                    Image
+                    {
+                        width: parent.width
+                        height: status === Image.Ready ? width * implicitHeight / Math.max(1, implicitWidth) : 0
+                        fillMode: Image.PreserveAspectFit
+                        asynchronous: true
+                        cache: false
+                        source: msg.extra
+                        MouseArea
+                        {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: manager.openUrl(msg.extra)
+                        }
+                    }
+                    UM.Label
+                    {
+                        width: parent.width
+                        elide: Text.ElideRight
+                        color: UM.Theme.getColor("text_inactive")
+                        text: msg.body + "  (click to open)"
+                    }
+                }
+            }
+
+            Component
+            {
+                id: statusMsg
+                UM.Label
+                {
+                    width: parent ? parent.width : 0
+                    wrapMode: Text.WordWrap
+                    color: msg.kind === "error" ? UM.Theme.getColor("error") : UM.Theme.getColor("text_inactive")
+                    font: UM.Theme.getFont("small")
+                    text: msg.body
                 }
             }
 

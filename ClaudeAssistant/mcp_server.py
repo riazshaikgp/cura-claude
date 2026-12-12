@@ -3,6 +3,7 @@
 Listens on 127.0.0.1 only, on a random port, and requires a per-session bearer token. It speaks just the
 parts of MCP that Claude Code needs for tools: initialize, notifications, ping, tools/list and tools/call.
 """
+import base64
 import json
 import secrets
 import threading
@@ -50,8 +51,17 @@ class McpServer:
             name = params.get("name", "")
             try:
                 result = self._call(name, params.get("arguments") or {})
+                images = result.pop("_images", []) if isinstance(result, dict) else []
                 text = result if isinstance(result, str) else json.dumps(result, indent=1, ensure_ascii=False)
-                return {"content": [{"type": "text", "text": text}], "isError": False}
+                content = [{"type": "text", "text": text}]
+                for path in images:  # PNG files, sent so Claude can look at them
+                    try:
+                        with open(path, "rb") as f:
+                            content.append({"type": "image", "mimeType": "image/png",
+                                            "data": base64.b64encode(f.read()).decode("ascii")})
+                    except OSError as e:
+                        self._log(f"could not attach image {path}: {e}")
+                return {"content": content, "isError": False}
             except Exception as e:  # tool errors go back to Claude as tool errors, not protocol errors
                 self._log(f"tool {name} failed: {e}")
                 return {"content": [{"type": "text", "text": f"ERROR: {e}"}], "isError": True}
