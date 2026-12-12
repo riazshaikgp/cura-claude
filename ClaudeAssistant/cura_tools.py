@@ -207,7 +207,9 @@ def _model_extensions() -> List[str]:
     """File extensions Cura can open as models (from its mesh readers), without G-code."""
     def work():
         types = _app().getMeshFileHandler().getSupportedFileTypesRead()
-        return sorted({"." + ext.lower().lstrip(".") for ext in types.keys()} - {".gcode", ".gz", ".ufp", ".bfb", ".g"})
+        skip = {".gcode", ".gz", ".gcode.gz", ".ufp", ".bfb", ".g",  # print files, not models
+                ".bmp", ".gif", ".jpg", ".jpeg", ".png"}  # images open Cura's height-map dialog
+        return sorted({"." + ext.lower().lstrip(".") for ext in types.keys()} - skip)
     return on_main(work)
 
 
@@ -325,8 +327,21 @@ def printer_status(args: Dict[str, Any]) -> Dict[str, Any]:
             "bed_c": {"now": round(st.get("heater_bed", {}).get("temperature", 0), 1), "target": st.get("heater_bed", {}).get("target")},
             "message": ds.get("message") or ps.get("message") or None,
         }
-        if ps.get("state") == "printing" and progress > 0.02:
-            entry["time_left_estimate"] = _fmt_secs(ps.get("print_duration", 0) / progress - ps.get("print_duration", 0))
+        if ps.get("filename"):
+            # The slicer's own estimate (from the file's metadata) is far better early on than extrapolating progress.
+            try:
+                meta = _moonraker_get(cfg["url"] + "/server/files/metadata?filename="
+                                      + urllib.parse.quote(ps["filename"]), cfg["api_key"])["result"]
+                est = meta.get("estimated_time")
+            except Exception:
+                est = None
+            if est:
+                entry["slicer_estimate"] = _fmt_secs(est)
+            if ps.get("state") in ("printing", "paused"):
+                if est:
+                    entry["time_left_estimate"] = _fmt_secs(est * (1 - progress))
+                elif progress > 0.05:
+                    entry["time_left_estimate"] = _fmt_secs(ps.get("print_duration", 0) / progress - ps.get("print_duration", 0))
         out[name] = entry
     return {"printers": out}
 
