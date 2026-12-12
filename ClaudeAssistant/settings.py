@@ -2,6 +2,7 @@
 
 - model_folders: folders Claude searches for models when no folder is named (one per line)
 - designs_folder: where build_design saves its OpenSCAD scripts and STL files
+- allow_web: let Claude use web search and read web pages (Claude Code's WebSearch / WebFetch)
 - openscad_path: OpenSCAD's openscad.exe (or openscad.com); found automatically on first start if installed
 """
 import os
@@ -12,6 +13,7 @@ PREFIX = "claude_assistant/"
 MODEL_FOLDERS = PREFIX + "model_folders"
 DESIGNS_FOLDER = PREFIX + "designs_folder"
 OPENSCAD_PATH = PREFIX + "openscad_path"
+ALLOW_WEB = PREFIX + "allow_web"
 
 
 def _prefs():
@@ -43,6 +45,7 @@ def register() -> None:
     prefs.addPreference(MODEL_FOLDERS, "")
     prefs.addPreference(DESIGNS_FOLDER, "")
     prefs.addPreference(OPENSCAD_PATH, "")
+    prefs.addPreference(ALLOW_WEB, True)
     if not str(prefs.getValue(MODEL_FOLDERS) or "").strip():
         prefs.setValue(MODEL_FOLDERS, _default_model_folder())
     if not str(prefs.getValue(DESIGNS_FOLDER) or "").strip():
@@ -65,6 +68,10 @@ def model_folders() -> List[str]:
 
 def designs_folder() -> str:
     return _clean(str(_prefs().getValue(DESIGNS_FOLDER) or "")) or os.path.join(model_folders()[0], "Claude designs")
+
+
+def allow_web() -> bool:
+    return _prefs().getValue(ALLOW_WEB) in (True, "True", "true")
 
 
 def openscad_path() -> Optional[str]:

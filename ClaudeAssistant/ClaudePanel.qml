@@ -215,6 +215,21 @@ Rectangle
                     Cura.SecondaryButton { text: "Browse…"; onClicked: designsFolderDialog.open() }
                 }
 
+                UM.Label { text: "Web"; font: UM.Theme.getFont("default_bold") }
+                UM.CheckBox
+                {
+                    text: "Let Claude search the web and read web pages"
+                    checked: manager.allowWeb
+                    onClicked: manager.allowWeb = checked
+                }
+                UM.Label
+                {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: "For reference sizes, material and settings advice, and print problems. Takes effect with the next prompt."
+                    color: UM.Theme.getColor("text_inactive")
+                }
+
                 UM.Label { text: "OpenSCAD"; font: UM.Theme.getFont("default_bold") }
                 UM.Label
                 {
