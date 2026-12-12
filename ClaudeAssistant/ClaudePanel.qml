@@ -355,20 +355,25 @@ Rectangle
                     onMovementEnded: atEnd = atYEnd
                     function stickToEnd() { if (atEnd) Qt.callLater(positionViewAtEnd) }
 
-                    delegate: Loader
+                    delegate: Item
                     {
                         width: ListView.view.width - UM.Theme.getSize("default_margin").width
-                        property var msg: model
-                        active: model.kind !== "thinking" || manager.showThinking
-                        visible: active
-                        height: active && item ? item.height + UM.Theme.getSize("default_margin").height : 0
-                        property int row: index
-                        sourceComponent: model.kind === "user" ? userMsg
-                                       : model.kind === "assistant" ? assistantMsg
-                                       : model.kind === "thinking" ? thinkingMsg
-                                       : model.kind === "tool" ? toolMsg
-                                       : model.kind === "image" ? imageMsg
-                                       : statusMsg
+                        height: rowLoader.active ? rowLoader.height + UM.Theme.getSize("default_margin").height : 0
+                        visible: rowLoader.active
+                        Loader
+                        {
+                            id: rowLoader
+                            width: parent.width
+                            property var msg: model
+                            property int row: index
+                            active: model.kind !== "thinking" || manager.showThinking
+                            sourceComponent: model.kind === "user" ? userMsg
+                                           : model.kind === "assistant" ? assistantMsg
+                                           : model.kind === "thinking" ? thinkingMsg
+                                           : model.kind === "tool" ? toolMsg
+                                           : model.kind === "image" ? imageMsg
+                                           : statusMsg
+                        }
                     }
                 }
             }
