@@ -12,7 +12,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 from PyQt6.QtCore import QUrl
 
@@ -203,6 +203,179 @@ def slice_and_report(args: Dict[str, Any]) -> Dict[str, Any]:
     return on_main(report)
 
 
+# ---- changing settings -------------------------------------------------------------------------------------------
+# Changes go into the user-changes layer of the active printer's stacks, exactly as if typed into Cura's print
+# settings panel (they show there with the reset arrow, and Cura's own "discard changes" clears them).
+# Machine settings (machine_*: build volume, start/end G-code, ...) are not touched here.
+
+_undo: List[List[Dict[str, Any]]] = []  # one entry per set/reset call: what each touched key held before
+
+
+def _definition(gs, key):
+    defs = gs.definition.findDefinitions(key=key)
+    if not defs or defs[0].type == "category":
+        raise ValueError(f"'{key}' is not a Cura setting (use search_settings to find the key)")
+    if key.startswith("machine_"):
+        raise ValueError(f"'{key}' is a machine setting; those can't be changed from here")
+    return defs[0]
+
+
+def _targets(gs, extruders, key, extruder):
+    """The stacks a setting lives in: the global stack, or the chosen extruder stack(s) for per-extruder settings."""
+    if not gs.getProperty(key, "settable_per_extruder"):
+        return [("global", gs)]
+    if extruder == "all":
+        return [(f"extruder {i}", e) for i, e in enumerate(extruders)]
+    i = int(extruder or 0)
+    if i >= len(extruders):
+        raise ValueError(f"no extruder {i}")
+    return [(f"extruder {i}", extruders[i])]
+
+
+def _coerce(d, value):
+    t = d.type
+    if isinstance(value, str) and value.startswith("="):
+        raise ValueError("formulas are not allowed; give a plain value")
+    if t == "bool":
+        if isinstance(value, str):
+            v = value.strip().lower()
+            if v not in ("true", "false", "on", "off", "yes", "no", "1", "0"):
+                raise ValueError(f"{d.key} needs true or false")
+            return v in ("true", "on", "yes", "1")
+        return bool(value)
+    if t == "int":
+        f = float(value)
+        if f != int(f):
+            raise ValueError(f"{d.key} needs a whole number")
+        return int(f)
+    if t == "float":
+        return float(value)
+    if t == "enum":
+        options = d.options or {}
+        if value in options:
+            return value
+        for k, label in options.items():  # accept the visible label too
+            if str(value).strip().lower() in (k.lower(), str(label).lower()):
+                return k
+        raise ValueError(f"{d.key} must be one of {list(options)}")
+    if t == "extruder":
+        return str(int(value))
+    if t in ("str", "string"):
+        return str(value)
+    raise ValueError(f"{d.key} is a '{t}' setting, which can't be set from here")
+
+
+def _limits(stack, key) -> Dict[str, Any]:
+    return {p: stack.getProperty(key, p) for p in
+            ("minimum_value", "maximum_value", "minimum_value_warning", "maximum_value_warning")}
+
+
+def _check(value, lim) -> Optional[str]:
+    """None if fine, 'warning: …' if outside Cura's warning range, 'error: …' if outside its hard limits."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    lo, hi = lim.get("minimum_value"), lim.get("maximum_value")
+    if isinstance(lo, (int, float)) and value < lo:
+        return f"error: below Cura's minimum {lo}"
+    if isinstance(hi, (int, float)) and value > hi:
+        return f"error: above Cura's maximum {hi}"
+    wlo, whi = lim.get("minimum_value_warning"), lim.get("maximum_value_warning")
+    if isinstance(wlo, (int, float)) and value < wlo:
+        return f"warning: below the recommended minimum {wlo}"
+    if isinstance(whi, (int, float)) and value > whi:
+        return f"warning: above the recommended maximum {whi}"
+    return None
+
+
+def _snapshot(name, stack, key) -> Dict[str, Any]:
+    uc = stack.userChanges
+    had = key in uc.getAllKeys()
+    return {"stack": stack, "where": name, "key": key, "had_override": had,
+            "old_override": uc.getProperty(key, "value") if had else None}
+
+
+def set_settings(args: Dict[str, Any]) -> Dict[str, Any]:
+    changes = args.get("changes") or {}
+    if not isinstance(changes, dict) or not changes:
+        raise ValueError("give changes as {setting_key: value}, e.g. {'infill_sparse_density': 20}")
+    extruder = args.get("extruder", 0)
+
+    def work():
+        gs, extruders = _stacks()
+        results, undo = [], []
+        for key, raw in changes.items():
+            try:
+                d = _definition(gs, key)
+                value = _coerce(d, raw)
+                for where, stack in _targets(gs, extruders, key, extruder):
+                    old = stack.getProperty(key, "value")
+                    problem = _check(value, _limits(stack, key))
+                    if problem and problem.startswith("error"):
+                        results.append({"key": key, "where": where, "applied": False, "reason": problem, "value_now": old})
+                        continue
+                    snap = _snapshot(where, stack, key)
+                    stack.setProperty(key, "value", value)
+                    undo.append(snap)
+                    entry = {"key": key, "label": d.label, "where": where, "old": old,
+                             "new": stack.getProperty(key, "value"), "unit": d.unit or None, "applied": True}
+                    if problem:
+                        entry["warning"] = problem
+                    if not stack.getProperty(key, "enabled"):
+                        entry["note"] = "this setting is not active with the current settings, so it has no effect yet"
+                    results.append(entry)
+            except Exception as e:
+                results.append({"key": key, "applied": False, "reason": str(e)})
+        if undo:
+            _undo.append(undo)
+        return {"results": results, "undo_available": bool(_undo)}
+    return on_main(work)
+
+
+def reset_settings(args: Dict[str, Any]) -> Dict[str, Any]:
+    keys = args.get("keys") or []
+    extruder = args.get("extruder", "all")
+
+    def work():
+        gs, extruders = _stacks()
+        stacks = [("global", gs)] + [(f"extruder {i}", e) for i, e in enumerate(extruders)]
+        if keys == ["*"]:
+            pass  # every override
+        elif not keys:
+            raise ValueError("give the keys to reset, or ['*'] for every change the user or Claude made")
+        results, undo = [], []
+        for where, stack in stacks:
+            if extruder not in ("all", None) and where != "global" and where != f"extruder {int(extruder)}":
+                continue
+            uc = stack.userChanges
+            for key in sorted(uc.getAllKeys()):
+                if keys != ["*"] and key not in keys:
+                    continue
+                old = stack.getProperty(key, "value")
+                undo.append(_snapshot(where, stack, key))
+                uc.removeInstance(key)
+                results.append({"key": key, "where": where, "old": old, "new": stack.getProperty(key, "value")})
+        if undo:
+            _undo.append(undo)
+        return {"reset": results, "undo_available": bool(_undo)}
+    return on_main(work)
+
+
+def undo_settings_change(_args: Dict[str, Any]) -> Dict[str, Any]:
+    def work():
+        if not _undo:
+            return {"undone": [], "note": "nothing to undo (only changes made through Claude in this Cura session)"}
+        restored = []
+        for snap in reversed(_undo.pop()):
+            stack, key = snap["stack"], snap["key"]
+            if snap["had_override"]:
+                stack.setProperty(key, "value", snap["old_override"])
+            elif key in stack.userChanges.getAllKeys():
+                stack.userChanges.removeInstance(key)
+            restored.append({"key": key, "where": snap["where"], "value_now": stack.getProperty(key, "value")})
+        return {"undone": restored, "more_undo_available": bool(_undo)}
+    return on_main(work)
+
+
 def _model_extensions() -> List[str]:
     """File extensions Cura can open as models (from its mesh readers), without G-code."""
     def work():
@@ -372,6 +545,29 @@ TOOLS = [
       "inputSchema": {"type": "object", "properties": {
           "timeout_s": {"type": "number", "description": "Give up after this many seconds (default 300)"}},
           "additionalProperties": False}}, slice_and_report),
+    ({"name": "set_settings",
+      "description": "Change print settings on the active printer, as if the user typed them into Cura's print settings "
+                     "panel. Per-extruder settings go to the given extruder (default 0, or 'all'); global ones to the "
+                     "printer. Values outside Cura's hard limits are refused; outside its recommended range they are "
+                     "applied with a warning. Plain values only (no '=' formulas); machine_* settings are not allowed. "
+                     "Returns old and new value per setting. Each call can be undone with undo_settings_change.",
+      "inputSchema": {"type": "object", "properties": {
+          "changes": {"type": "object", "description": "{setting_key: value}, e.g. {\"infill_sparse_density\": 20, "
+                                                         "\"adhesion_type\": \"skirt\", \"support_enable\": true}"},
+          "extruder": {"description": "Extruder position for per-extruder settings, or 'all' (default 0)",
+                       "anyOf": [{"type": "integer"}, {"type": "string", "enum": ["all"]}]}},
+          "required": ["changes"], "additionalProperties": False}}, set_settings),
+    ({"name": "reset_settings",
+      "description": "Remove overrides so settings go back to the profile's values (Cura's reset arrow). Give keys, or "
+                     "['*'] for every override on the active printer. Can be undone with undo_settings_change.",
+      "inputSchema": {"type": "object", "properties": {
+          "keys": {"type": "array", "items": {"type": "string"}},
+          "extruder": {"description": "Only this extruder (plus global), or 'all' (default)",
+                       "anyOf": [{"type": "integer"}, {"type": "string", "enum": ["all"]}]}},
+          "required": ["keys"], "additionalProperties": False}}, reset_settings),
+    ({"name": "undo_settings_change",
+      "description": "Undo the most recent set_settings or reset_settings call (repeatable, this Cura session only).",
+      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}, undo_settings_change),
     ({"name": "find_models",
       "description": "Search a folder (and its subfolders) for model files Cura can open whose file name contains all the "
                      "given words. Newest first. Use it to turn a name like 'shell stand' into a file path.",

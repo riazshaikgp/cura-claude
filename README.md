@@ -1,6 +1,7 @@
 # Claude Assistant for Cura
 
-A Cura 5.11 plugin: an "Ask Claude" panel (Extensions → Claude Assistant → Open) that runs Claude Code
+A Cura 5.11 plugin: a "Claude" panel docked inside Cura's main window (left or right edge, resizable; toggled by
+the "Claude" button next to Slice or Extensions → Claude Assistant → Show / hide panel) that runs Claude Code
 (`claude -p`) with only this plugin's Cura tools. Claude Code's built-in tools are switched off; the Cura tools
 are served by an MCP server inside the plugin on 127.0.0.1 (random port, per-session bearer token).
 
@@ -8,6 +9,8 @@ are served by an MCP server inside the plugin on 127.0.0.1 (random port, per-ses
 - `ClaudeAssistant/workspace_CLAUDE.md` is copied to `%LOCALAPPDATA%\ClaudeAssistant\workspace\CLAUDE.md`, the folder Claude Code runs in.
 - `tests/test_mcp_with_claude.py` checks the tool server against the real Claude Code CLI with a fake tool.
 
-Step 1 (this version): read-only tools `get_printer`, `get_scene`, `get_settings`, `search_settings`, plus `slice_and_report`.
-Planned: change settings, move/scale/rotate/replace models, start/end G-code (with confirmation).
+Tools: `get_printer`, `get_scene`, `get_settings`, `search_settings`, `slice_and_report`; `set_settings`,
+`reset_settings`, `undo_settings_change` (user-changes layer only, Cura's hard limits enforced, no `machine_*`);
+`find_models`, `open_model`; `printer_status` (Moonraker, read-only).
+Planned: move/scale/rotate/replace models, start/end G-code (with confirmation).
 Needs Claude Code signed in on the command line (`claude auth login`).

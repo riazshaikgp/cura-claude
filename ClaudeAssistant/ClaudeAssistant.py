@@ -31,8 +31,11 @@ SYSTEM_PROMPT = """You are working inside UltiMaker Cura for the user, through t
 - To open a model by name, use find_models on the folder the user names (default: C:\\Users\\riazs\\OneDrive\\3D Objects),
   then open_model with the path. If several files match, list them and ask which one, unless one is clearly meant.
 - printer_status reads what the real printers are doing now (Moonraker). It cannot start, pause or stop prints.
-- You cannot change settings, move or scale objects, or edit G-code yet. If asked, say exactly which settings you
-  would change and to what, so the user can do it or wait for the next version.
+- You can change print settings with set_settings (find keys with search_settings first if unsure), put them back
+  to the profile with reset_settings, and undo your last change with undo_settings_change. After changing settings,
+  list each change as "label: old -> new" and mention any warning. Change only what the user asked for, plus anything
+  Cura strictly needs for it to work (say so). The user's own overrides are theirs: don't reset them unless asked.
+- You cannot move, rotate or scale objects or edit the printers' start/end G-code yet.
 - Lengths are mm, temperatures °C, speeds mm/s. Keep answers short; the user reads them in a small panel."""
 
 
@@ -47,6 +50,7 @@ def _find_claude() -> Optional[str]:
 class ClaudeAssistant(QObject, Extension):
     logChanged = pyqtSignal()
     busyChanged = pyqtSignal()
+    panelVisibleChanged = pyqtSignal()
     _workerLine = pyqtSignal(str)
     _workerDone = pyqtSignal(int)
 
@@ -54,8 +58,9 @@ class ClaudeAssistant(QObject, Extension):
         QObject.__init__(self, parent)
         Extension.__init__(self)
         self.setMenuName("Claude Assistant")
-        self.addMenuItem("Open", self.showPanel)
-        self._view = None
+        self.addMenuItem("Show / hide panel", self.togglePanel)
+        self._panel = None
+        self._button = None
         self._log = ""
         self._busy = False
         self._session_id: Optional[str] = None
@@ -63,23 +68,54 @@ class ClaudeAssistant(QObject, Extension):
         self._server: Optional[McpServer] = None
         self._workerLine.connect(self._append)
         self._workerDone.connect(self._finished)
-        CuraApplication.getInstance().applicationShuttingDown.connect(self._shutdown)
+        app = CuraApplication.getInstance()
+        prefs = app.getPreferences()
+        prefs.addPreference("claude_assistant/visible", False)
+        prefs.addPreference("claude_assistant/dock_right", True)
+        prefs.addPreference("claude_assistant/width", 420)
+        app.engineCreatedSignal.connect(self._createUi)
+        app.applicationShuttingDown.connect(self._shutdown)
 
-    # ---- panel -------------------------------------------------------------------------------------------------
-    def showPanel(self) -> None:
-        if self._view is None:
-            path = os.path.join(PluginRegistry.getInstance().getPluginPath(PLUGIN_ID), "ClaudeAssistant.qml")
-            self._view = CuraApplication.getInstance().createQmlComponent(path, {"manager": self})
-            if self._view is None:
-                Logger.log("e", "Claude Assistant: could not create the panel")
-                return
-            # A tool window owned by Cura's main window: floats above Cura, minimises with it, no taskbar entry.
-            main = CuraApplication.getInstance().getMainWindow()
-            if main is not None:
-                self._view.setTransientParent(main)
-        self._view.show()
-        self._view.raise_()
-        self._view.requestActivate()
+    # ---- panel (docked inside Cura's main window) --------------------------------------------------------------
+    def _qml(self, name: str):
+        path = os.path.join(PluginRegistry.getInstance().getPluginPath(PLUGIN_ID), name)
+        return CuraApplication.getInstance().createQmlComponent(path, {"manager": self})
+
+    def _createUi(self) -> None:
+        app = CuraApplication.getInstance()
+        self._button = self._qml("ClaudeButton.qml")
+        if self._button is not None:
+            app.addAdditionalComponent("saveButton", self._button.findChild(QObject, "claudeAssistantButton"))
+        self._ensurePanel()
+
+    def _ensurePanel(self) -> bool:
+        if self._panel is not None:
+            return True
+        main = CuraApplication.getInstance().getMainWindow()
+        if main is None:
+            return False
+        self._panel = self._qml("ClaudePanel.qml")
+        if self._panel is None:
+            Logger.log("e", "Claude Assistant: could not create the panel")
+            return False
+        content = main.contentItem()
+        self._panel.setProperty("parent", content)  # visual parent: drawn inside Cura's main window
+        self._panel.setParent(content)  # object parent: lives as long as the window
+        return True
+
+    @pyqtProperty(bool, notify=panelVisibleChanged)
+    def panelVisible(self) -> bool:
+        return bool(CuraApplication.getInstance().getPreferences().getValue("claude_assistant/visible"))
+
+    @panelVisible.setter
+    def panelVisible(self, value: bool) -> None:
+        if value:
+            self._ensurePanel()
+        CuraApplication.getInstance().getPreferences().setValue("claude_assistant/visible", bool(value))
+        self.panelVisibleChanged.emit()
+
+    def togglePanel(self) -> None:
+        self.panelVisible = not self.panelVisible
 
     @pyqtProperty(str, notify=logChanged)
     def log(self) -> str:
