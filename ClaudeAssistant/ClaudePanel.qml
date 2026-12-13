@@ -322,7 +322,7 @@ Rectangle
             title: "Attach pictures"
             fileMode: FileDialog.OpenFiles
             nameFilters: ["Pictures (*.png *.jpg *.jpeg *.webp *.gif *.bmp)"]
-            onAccepted: for (var i = 0; i < selectedFiles.length; i++) manager.addAttachment(selectedFiles[i].toString())
+            onAccepted: { for (var i = 0; i < selectedFiles.length; i++) manager.addAttachment(selectedFiles[i].toString()) }
         }
         FolderDialog
         {
