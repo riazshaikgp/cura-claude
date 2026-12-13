@@ -242,6 +242,111 @@ def remove_objects(args: Dict[str, Any]) -> Dict[str, Any]:
     return on_main(work)
 
 
+# ---- moving, rotating, scaling, mirroring ------------------------------------------------------------------------
+# All in the printer's frame (x right, y back, z up; mm, degrees). Cura's scene is y-up with z to the front, so
+# printer y = -scene z. Each change is a normal Cura operation (Ctrl+Z undoes it, one step per change).
+
+def _scene_axis(axis: str):
+    from UM.Math.Vector import Vector
+    return {"x": Vector(1, 0, 0), "y": Vector(0, 0, -1), "z": Vector(0, 1, 0)}[axis]
+
+
+def _center(node):
+    return node.getBoundingBox().center
+
+
+def transform_object(args: Dict[str, Any]) -> Dict[str, Any]:
+    name = str(args.get("name", ""))
+    if not name:
+        raise ValueError("give the object's name (from get_scene)")
+
+    def work():
+        import math
+        from UM.Math.Quaternion import Quaternion
+        from UM.Math.Vector import Vector
+        from UM.Operations.GravityOperation import GravityOperation
+        from UM.Operations.MirrorOperation import MirrorOperation
+        from UM.Operations.RotateOperation import RotateOperation
+        from UM.Operations.ScaleOperation import ScaleOperation
+        from UM.Operations.TranslateOperation import TranslateOperation
+        nodes = [n for n in _objects() if n.getName() == name]
+        if not nodes:
+            raise ValueError(f"no object named '{name}' on the plate; names: {[n.getName() for n in _objects()]}")
+        if args.get("which") is not None:
+            i = int(args["which"])
+            if not 0 <= i < len(nodes):
+                raise ValueError(f"there are {len(nodes)} objects named '{name}'; 'which' is 0-{len(nodes) - 1}")
+            nodes = [nodes[i]]
+        done = []
+        for node in nodes:
+            # 1. rotate about the object's centre, in the order x, y, z
+            for axis in ("x", "y", "z"):
+                deg = float((args.get("rotate_deg") or {}).get(axis, 0) or 0)
+                if deg:
+                    q = Quaternion.fromAngleAxis(math.radians(deg), _scene_axis(axis))
+                    RotateOperation(node, q, rotate_around_point=_center(node)).push()
+                    done.append(f"rotated {deg:g} degrees about {axis}")
+            # 2. mirror
+            m = args.get("mirror")
+            if m:
+                vec = {"x": Vector(-1, 1, 1), "y": Vector(1, 1, -1), "z": Vector(1, -1, 1)}[m]
+                MirrorOperation(node, vec, mirror_around_center=True).push()
+                done.append(f"mirrored along {m}")
+            # 3. scale about the centre: percent (one number or per axis), or uniformly to a size along one axis
+            sp, st = args.get("scale_percent"), args.get("scale_to_mm") or {}
+            factors = None
+            if sp is not None:
+                if isinstance(sp, dict):
+                    f = {a: float(sp.get(a, 100)) / 100 for a in "xyz"}
+                else:
+                    f = {a: float(sp) / 100 for a in "xyz"}
+                factors = f
+            elif st:
+                (axis, target), = [(a, float(v)) for a, v in st.items() if a in "xyz"][:1] or [(None, None)]
+                if axis is None:
+                    raise ValueError("scale_to_mm needs one of x, y or z, e.g. {'z': 50}")
+                size = _box(node)["size_mm"][axis]
+                if size <= 0:
+                    raise ValueError("the object has no size along that axis")
+                k = target / size
+                factors = {a: k for a in "xyz"}
+            if factors:
+                if min(factors.values()) <= 0:
+                    raise ValueError("scale factors must be positive")
+                ScaleOperation(node, Vector(factors["x"], factors["z"], factors["y"]),
+                               scale_around_point=_center(node)).push()
+                done.append("scaled " + ("uniformly by %.1f%%" % (factors["x"] * 100) if len(set(factors.values())) == 1
+                                         else ", ".join(f"{a} {factors[a] * 100:.1f}%" for a in "xyz")))
+            # 4. move: centre to a plate position, or by an offset (printer x/y in mm)
+            c = _center(node)
+            to, by = args.get("move_to") or {}, args.get("move_by") or {}
+            if to:
+                dx = float(to.get("x", c.x)) - c.x if "x" in to else 0.0
+                dy = float(to.get("y", -c.z)) - (-c.z) if "y" in to else 0.0
+                TranslateOperation(node, Vector(dx, 0, -dy)).push()
+                done.append(f"moved centre to x={to.get('x', round(c.x, 1))}, y={to.get('y', round(-c.z, 1))}")
+            elif by:
+                dx, dy = float(by.get("x", 0)), float(by.get("y", 0))
+                if dx or dy:
+                    TranslateOperation(node, Vector(dx, 0, -dy)).push()
+                    done.append(f"moved by x={dx:g}, y={dy:g}")
+            # 5. back down onto the plate (rotating or scaling can lift it or push it below)
+            if args.get("drop_to_plate", True):
+                GravityOperation(node).push()
+        _app().getController().getScene().sceneChanged.emit(nodes[0])
+        return {"object": name, "changed": done or ["nothing (no change given)"],
+                "now": [{"bounds_mm": _box(n), "outside_build_area": bool(getattr(n, "isOutsideBuildArea", lambda: False)())}
+                        for n in nodes],
+                "undo": "Ctrl+Z in Cura, one step per change"}
+    return on_main(work)
+
+
+def arrange_plate(_args: Dict[str, Any]) -> Dict[str, Any]:
+    on_main(lambda: _app().arrangeAll())
+    time.sleep(2.0)  # Cura arranges in a background job
+    return get_scene({})
+
+
 # ---- changing settings -------------------------------------------------------------------------------------------
 # Changes go into the user-changes layer of the active printer's stacks, exactly as if typed into Cura's print
 # settings panel (they show there with the reset arrow, and Cura's own "discard changes" clears them).
@@ -952,6 +1057,34 @@ TOOLS = [
       "inputSchema": {"type": "object", "properties": {
           "timeout_s": {"type": "number", "description": "Give up after this many seconds (default 300)"}},
           "additionalProperties": False}}, slice_and_report),
+    ({"name": "transform_object",
+      "description": "Move, rotate, scale or mirror an object on the plate, in the printer's frame (x right, y back, "
+                     "z up; mm and degrees). Order: rotate (x, then y, then z, about the object's centre), mirror, "
+                     "scale (about the centre), move, then drop onto the plate. Returns the new bounds and whether "
+                     "it's still inside the build area. Each change is undoable in Cura with Ctrl+Z.",
+      "inputSchema": {"type": "object", "properties": {
+          "name": {"type": "string", "description": "Object name from get_scene"},
+          "which": {"type": "integer", "description": "If several objects share the name: which one (0-based); default all"},
+          "rotate_deg": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"},
+                                                          "z": {"type": "number"}}, "additionalProperties": False},
+          "mirror": {"type": "string", "enum": ["x", "y", "z"]},
+          "scale_percent": {"description": "One number for uniform scaling, or {x, y, z} percentages",
+                            "anyOf": [{"type": "number"}, {"type": "object", "properties": {
+                                "x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"}},
+                                "additionalProperties": False}]},
+          "scale_to_mm": {"type": "object", "description": "Scale uniformly so the size along one axis becomes this, "
+                                                           "e.g. {\"z\": 50}",
+                          "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"}},
+                          "additionalProperties": False},
+          "move_to": {"type": "object", "description": "Put the object's centre here (mm from the plate centre)",
+                      "properties": {"x": {"type": "number"}, "y": {"type": "number"}}, "additionalProperties": False},
+          "move_by": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}},
+                      "additionalProperties": False},
+          "drop_to_plate": {"type": "boolean", "description": "Put the bottom on the plate afterwards (default true)"}},
+          "required": ["name"], "additionalProperties": False}}, transform_object),
+    ({"name": "arrange_plate",
+      "description": "Let Cura arrange all objects on the plate (its own Arrange All). Returns the plate afterwards.",
+      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}, arrange_plate),
     ({"name": "clear_plate",
       "description": "Remove every object from Cura's build plate (one step the user can undo with Ctrl+Z).",
       "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}, clear_plate),

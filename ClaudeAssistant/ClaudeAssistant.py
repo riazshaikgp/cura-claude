@@ -60,7 +60,11 @@ SYSTEM_PROMPT = """You are working inside UltiMaker Cura for the user, through t
   An installed plugin works only after the user restarts Cura: say so.
 - After installing a plugin, offer restart_cura so it loads; the user approves it in the chat. Cura then closes
   when your reply ends and reopens with the plate's files reloaded (positions re-arranged; settings are kept).
-- You cannot move, rotate or scale objects or edit the printers' start/end G-code yet.
+- transform_object moves, rotates, scales or mirrors an object (printer frame: x right, y back, z up) and drops it
+  back on the plate; arrange_plate lets Cura arrange everything. Check the returned bounds and outside_build_area.
+  To make a part print better, think about which face should be down (largest flat face, fewest overhangs) and
+  say why you rotated it. All of these are undoable with Ctrl+Z.
+- You cannot edit the printers' start/end G-code yet.
 - Lengths are mm, temperatures °C, speeds mm/s. Keep answers short; the user reads them in a small panel."""
 
 
@@ -564,6 +568,14 @@ class ClaudeAssistant(QObject, Extension):
             return f"Reading {args.get('url', '')}"
         if name == "build_design":
             return f"Building design {args.get('name', '')}"
+        if name == "transform_object":
+            parts = [f"rotate {args['rotate_deg']}" if args.get("rotate_deg") else "",
+                     f"scale {args['scale_percent']}%" if args.get("scale_percent") is not None else "",
+                     f"scale to {args['scale_to_mm']} mm" if args.get("scale_to_mm") else "",
+                     f"mirror {args['mirror']}" if args.get("mirror") else "",
+                     f"move to {args['move_to']}" if args.get("move_to") else "",
+                     f"move by {args['move_by']}" if args.get("move_by") else ""]
+            return f"Transforming {args.get('name', '')}: " + ", ".join(p for p in parts if p)
         if name == "set_settings":
             return "Changing settings: " + ", ".join(f"{k} = {v}" for k, v in (args.get("changes") or {}).items())
         shown = {k: v for k, v in args.items() if k not in ("scad",)}

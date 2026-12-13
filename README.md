@@ -11,6 +11,7 @@ are served by an MCP server inside the plugin on 127.0.0.1 (random port, per-ses
 
 Tools: `get_printer`, `get_scene`, `get_settings`, `search_settings`, `slice_and_report`; `set_settings`,
 `reset_settings`, `undo_settings_change` (user-changes layer only, Cura's hard limits enforced, no `machine_*`);
+`transform_object` (rotate/mirror/scale/move in the printer frame, then drop to the plate), `arrange_plate`;
 `clear_plate`, `remove_objects` (undoable with Ctrl+Z); `search_marketplace`, `install_plugin` (download, MD5 check,
 then an Install/Decline card in the chat: only the user's click installs; Cura loads it after a restart);
 `restart_cura` (Restart now / Not now card; Cura exits through its own exit checks once the reply ends, a hidden
@@ -24,7 +25,7 @@ with its result (✓ / ✗), and renders Markdown.
 Settings (panel → ⚙ Settings, stored in cura.cfg `[claude_assistant]`): default model folders, designs folder, web search
 (Claude Code's WebSearch/WebFetch, on by default),
 OpenSCAD location (found automatically when installed in Program Files).
-Planned: move/scale/rotate/replace models, start/end G-code (with confirmation).
+Planned: start/end G-code (with confirmation).
 Needs Claude Code signed in on the command line (`claude auth login`).
 
 A Model drop-down under the prompt picks the Claude model (Default, Opus, Sonnet, Haiku: Claude Code aliases for
