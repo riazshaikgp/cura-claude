@@ -17,6 +17,7 @@ OPENSCAD_PATH = PREFIX + "openscad_path"
 ALLOW_WEB = PREFIX + "allow_web"
 SHOW_THINKING = PREFIX + "show_thinking"
 MODEL = PREFIX + "model"
+RESUME = PREFIX + "resume_after_restart"  # Claude session id to continue after a restart by the plugin
 
 # Claude Code model aliases (each points at the newest model of that family); "" = Claude Code's default.
 MODEL_OPTIONS = [("", "Default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")]
@@ -54,6 +55,7 @@ def register() -> None:
     prefs.addPreference(ALLOW_WEB, True)
     prefs.addPreference(SHOW_THINKING, True)
     prefs.addPreference(MODEL, "")
+    prefs.addPreference(RESUME, "")
     if not str(prefs.getValue(MODEL_FOLDERS) or "").strip():
         prefs.setValue(MODEL_FOLDERS, _default_model_folder())
     if not str(prefs.getValue(DESIGNS_FOLDER) or "").strip():

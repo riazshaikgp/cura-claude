@@ -12,7 +12,9 @@ are served by an MCP server inside the plugin on 127.0.0.1 (random port, per-ses
 Tools: `get_printer`, `get_scene`, `get_settings`, `search_settings`, `slice_and_report`; `set_settings`,
 `reset_settings`, `undo_settings_change` (user-changes layer only, Cura's hard limits enforced, no `machine_*`);
 `clear_plate`, `remove_objects` (undoable with Ctrl+Z); `search_marketplace`, `install_plugin` (download, MD5 check,
-then an Install/Decline card in the chat: only the user's click installs; Cura loads it after a restart); `find_models`, `open_model`; `printer_status` (Moonraker, read-only); `build_design`, `read_design`, `list_designs`
+then an Install/Decline card in the chat: only the user's click installs; Cura loads it after a restart);
+`restart_cura` (Restart now / Not now card; Cura exits through its own exit checks once the reply ends, a hidden
+PowerShell helper waits for the process to end and starts Cura again with the plate's files; the Claude session resumes); `find_models`, `open_model`; `printer_status` (Moonraker, read-only); `build_design`, `read_design`, `list_designs`
 (OpenSCAD: Claude writes the script, the plugin renders it with a time limit, loads the STL, and renders iso/front/top
 previews that appear in the chat and are sent back to Claude so it can check its own design).
 

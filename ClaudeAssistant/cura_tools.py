@@ -747,6 +747,35 @@ def install_plugin(args: Dict[str, Any]) -> Dict[str, Any]:
             pass
 
 
+# Set by the plugin: schedule_restart() restarts Cura once the current Claude run has finished.
+schedule_restart: Optional[Callable[[], None]] = None
+
+
+def restart_cura(args: Dict[str, Any]) -> Dict[str, Any]:
+    if request_approval is None or schedule_restart is None:
+        raise RuntimeError("restarting needs the Claude panel open in Cura")
+    files = on_main(plate_files)
+    answer = request_approval({"kind": "restart", "title": "Restart Cura?", "reason": str(args.get("reason", "")),
+                               "files": [os.path.basename(f) for f in files]})
+    if not answer:
+        return {"status": "the user chose not to restart now" if answer is False else "no answer; not restarting"}
+    schedule_restart()
+    return {"status": "Cura restarts as soon as this reply ends. Finish with a short message; the conversation "
+                      "continues after the restart."}
+
+
+def plate_files() -> List[str]:
+    """The files the objects on the plate were loaded from (reopened after a restart; positions are not kept)."""
+    seen, files = set(), []
+    for n in _objects():
+        mesh = n.getMeshData()
+        f = mesh.getFileName() if mesh is not None else None
+        if f and os.path.isfile(f) and os.path.normcase(f) not in seen:
+            seen.add(os.path.normcase(f))
+            files.append(f)
+    return files
+
+
 def _moonraker_instances() -> Dict[str, Dict[str, Any]]:
     """Printers set up in Cura's MoonrakerConnection plugin: {cura printer name: {url, api_key}}."""
     raw = on_main(lambda: _app().getPreferences().getValue("moonraker/instances"))
@@ -929,6 +958,13 @@ TOOLS = [
           "package_id": {"type": "string", "description": "From search_marketplace"},
           "reason": {"type": "string", "description": "One sentence on why it's needed, shown to the user"}},
           "required": ["package_id", "reason"], "additionalProperties": False}}, install_plugin),
+    ({"name": "restart_cura",
+      "description": "Ask the user to restart Cura (e.g. so a newly installed plugin loads). Shows a card with "
+                     "Restart now / Not now. If approved, Cura closes when your reply ends and reopens by itself with "
+                     "the plate's model files reloaded (positions are re-arranged) and this conversation resumable.",
+      "inputSchema": {"type": "object", "properties": {
+          "reason": {"type": "string", "description": "One sentence shown to the user"}},
+          "required": ["reason"], "additionalProperties": False}}, restart_cura),
     ({"name": "printer_status",
       "description": "Live status of the real printers through Moonraker (read-only): Klipper state, print state, file, "
                      "progress, layer, time printing and estimated time left, temperatures. Optionally one printer, matched "

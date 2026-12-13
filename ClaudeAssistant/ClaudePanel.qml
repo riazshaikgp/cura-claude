@@ -507,6 +507,7 @@ Rectangle
                 Rectangle
                 {
                     property var info: JSON.parse(msg.body)
+                    property bool isRestart: info.kind === "restart"
                     width: parent ? parent.width : 0
                     height: approvalColumn.implicitHeight + 2 * UM.Theme.getSize("default_margin").height
                     radius: UM.Theme.getSize("default_radius").width
@@ -521,38 +522,61 @@ Rectangle
                                   margins: UM.Theme.getSize("default_margin").width }
                         spacing: UM.Theme.getSize("narrow_margin").height
 
-                        UM.Label { text: info.title; font: UM.Theme.getFont("default_bold") }
+                        UM.Label { text: info.title || ""; font: UM.Theme.getFont("default_bold") }
+
+                        // ---- restart request
                         UM.Label
                         {
+                            visible: isRestart && (info.reason || "").length > 0
                             width: parent.width; wrapMode: Text.WordWrap
-                            text: "<b>" + info.name + "</b> " + info.version + " by " + info.author
+                            text: info.reason || ""
+                        }
+                        UM.Label
+                        {
+                            visible: isRestart
+                            width: parent.width; wrapMode: Text.WordWrap
+                            color: UM.Theme.getColor("text_inactive")
+                            text: "Cura closes when Claude's reply ends and opens again by itself. Settings are kept"
+                                  + ((info.files || []).length > 0
+                                     ? "; these files are loaded again (positions re-arranged): " + info.files.join(", ")
+                                     : "; the plate is empty, so nothing needs reloading") + "."
+                        }
+
+                        // ---- plugin install request
+                        UM.Label
+                        {
+                            visible: !isRestart
+                            width: parent.width; wrapMode: Text.WordWrap
+                            text: "<b>" + (info.name || "") + "</b> " + (info.version || "") + " by " + (info.author || "")
                                   + (info.verified ? " (verified by UltiMaker)" : "")
                             textFormat: Text.StyledText
                         }
                         UM.Label
                         {
+                            visible: !isRestart
                             width: parent.width; wrapMode: Text.WordWrap
                             color: UM.Theme.getColor("text_inactive")
-                            text: info.downloads + " downloads, updated " + info.last_updated
+                            text: (info.downloads || 0) + " downloads, updated " + (info.last_updated || "?")
                                   + (info.installed_version ? ". Installed now: " + info.installed_version : "")
                         }
-                        UM.Label { width: parent.width; wrapMode: Text.WordWrap; text: info.description }
+                        UM.Label { visible: !isRestart; width: parent.width; wrapMode: Text.WordWrap; text: info.description || "" }
                         UM.Label
                         {
-                            width: parent.width; wrapMode: Text.WordWrap; visible: info.reason.length > 0
-                            text: "Why: " + info.reason
+                            width: parent.width; wrapMode: Text.WordWrap
+                            visible: !isRestart && (info.reason || "").length > 0
+                            text: "Why: " + (info.reason || "")
                             font: UM.Theme.getFont("default_italic")
                         }
                         UM.Label
                         {
-                            visible: info.page.length > 0
-                            text: "<a href=\"" + info.page + "\">Marketplace page</a>"
+                            visible: !isRestart && (info.page || "").length > 0
+                            text: "<a href=\"" + (info.page || "") + "\">Marketplace page</a>"
                             textFormat: Text.StyledText
                             onLinkActivated: function(link) { Qt.openUrlExternally(link) }
                         }
                         UM.Label
                         {
-                            visible: info.licence.length > 0
+                            visible: !isRestart && (info.licence || "").length > 0
                             text: (licenceText.visible ? "▾ " : "▸ ") + "Licence"
                             MouseArea
                             {
@@ -567,22 +591,41 @@ Rectangle
                             width: parent.width
                             readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap
                             font: UM.Theme.getFont("small"); color: UM.Theme.getColor("text_inactive")
-                            text: info.licence
+                            text: info.licence || ""
                         }
+
+                        // ---- buttons and outcome
                         Row
                         {
                             visible: msg.extra === "pending"
                             spacing: UM.Theme.getSize("default_margin").width
-                            Cura.PrimaryButton { text: "Install"; onClicked: manager.answerApproval(row, true) }
-                            Cura.SecondaryButton { text: "Decline"; onClicked: manager.answerApproval(row, false) }
+                            Cura.PrimaryButton
+                            {
+                                text: isRestart ? "Restart now" : "Install"
+                                onClicked: manager.answerApproval(row, true)
+                            }
+                            Cura.SecondaryButton
+                            {
+                                text: isRestart ? "Not now" : "Decline"
+                                onClicked: manager.answerApproval(row, false)
+                            }
                         }
                         UM.Label
                         {
                             visible: msg.extra !== "pending"
+                            width: parent.width; wrapMode: Text.WordWrap
                             color: UM.Theme.getColor("text_inactive")
-                            text: msg.extra === "approved" ? "You approved this. Restart Cura to load it."
-                                : msg.extra === "declined" ? "You declined this."
-                                : "No answer in time; not installed."
+                            text: isRestart
+                                  ? (msg.extra === "approved" ? "Restarting when Claude's reply ends."
+                                     : msg.extra === "declined" ? "Not restarting now." : "No answer in time.")
+                                  : (msg.extra === "approved" ? "You approved this. It loads after Cura restarts."
+                                     : msg.extra === "declined" ? "You declined this." : "No answer in time; not installed.")
+                        }
+                        Cura.SecondaryButton
+                        {
+                            visible: !isRestart && msg.extra === "approved"
+                            text: "Restart Cura now"
+                            onClicked: { manager.restartCura(); enabled = false }
                         }
                     }
                 }

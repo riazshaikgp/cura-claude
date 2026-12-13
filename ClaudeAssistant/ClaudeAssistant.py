@@ -58,6 +58,8 @@ SYSTEM_PROMPT = """You are working inside UltiMaker Cura for the user, through t
   one with install_plugin and a one-sentence reason. Prefer verified or widely used, recently updated plugins.
   The user approves or declines in the chat; never ask more than once for the same plugin in a conversation.
   An installed plugin works only after the user restarts Cura: say so.
+- After installing a plugin, offer restart_cura so it loads; the user approves it in the chat. Cura then closes
+  when your reply ends and reopens with the plate's files reloaded (positions re-arranged; settings are kept).
 - You cannot move, rotate or scale objects or edit the printers' start/end G-code yet.
 - Lengths are mm, temperatures °C, speeds mm/s. Keep answers short; the user reads them in a small panel."""
 
@@ -95,6 +97,8 @@ class ClaudeAssistant(QObject, Extension):
         plugin_settings.register()
         cura_tools.show_image = self._show_image
         cura_tools.request_approval = self._request_approval
+        cura_tools.schedule_restart = self.restartCura
+        self._restart_pending = False
         self._approvals = {}  # row -> [threading.Event, answer]
         prefs.addPreference("claude_assistant/visible", False)
         prefs.addPreference("claude_assistant/dock_right", True)
@@ -113,6 +117,19 @@ class ClaudeAssistant(QObject, Extension):
         if self._button is not None:
             app.addAdditionalComponent("saveButton", self._button.findChild(QObject, "claudeAssistantButton"))
         self._ensurePanel()
+        self._resume_after_restart()
+
+    def _resume_after_restart(self) -> None:
+        prefs = CuraApplication.getInstance().getPreferences()
+        session = str(prefs.getValue(plugin_settings.RESUME) or "")
+        if session:
+            prefs.setValue(plugin_settings.RESUME, "")
+            self._session_id = session
+            self.busyChanged.emit()
+            prefs.setValue("claude_assistant/visible", True)
+            self.panelVisibleChanged.emit()
+            self._add("status", "Cura restarted. The conversation continues: Claude remembers it, "
+                                "though earlier messages aren't shown here.")
 
     def _ensurePanel(self) -> bool:
         if self._panel is not None:
@@ -309,6 +326,50 @@ class ClaudeAssistant(QObject, Extension):
             waiter[0].set()
             self._change(row, "extra", "approved" if accepted else "declined")
 
+    # ---- restarting Cura -----------------------------------------------------------------------------------------
+    @pyqtSlot()
+    def restartCura(self) -> None:
+        """Restart Cura (thread-safe): now if Claude is idle, else as soon as the current reply has finished."""
+        CuraApplication.getInstance().callLater(self._restart_when_idle)
+
+    def _restart_when_idle(self) -> None:
+        if self._busy:
+            if not self._restart_pending:
+                self._restart_pending = True
+                self._add("status", "Cura will restart when Claude has finished this reply.")
+            return
+        self._do_restart()
+
+    def _do_restart(self) -> None:
+        import sys
+        app = CuraApplication.getInstance()
+        exe = sys.executable if os.path.basename(sys.executable).lower().startswith("ultimaker-cura") else \
+            os.path.join(os.path.dirname(sys.executable), "UltiMaker-Cura.exe")
+        if not os.path.isfile(exe):
+            self._add("error", f"Can't restart: Cura's program file wasn't found ({exe}). Please restart Cura yourself.")
+            return
+        files = cura_tools.plate_files()
+        if self._session_id:
+            app.getPreferences().setValue(plugin_settings.RESUME, self._session_id)
+        q = lambda text: "'" + text.replace("'", "''") + "'"
+        arg_string = " ".join('"' + f + '"' for f in files)
+        # Wait (up to 10 min) for this Cura to exit; start a new one only if it really has, so a cancelled exit
+        # (e.g. Cura's own "USB print in progress" question) never leaves two copies running.
+        script = (f"$p = {os.getpid()}; try {{ Wait-Process -Id $p -Timeout 600 -ErrorAction Stop }} catch {{}}; "
+                  f"if (Get-Process -Id $p -ErrorAction SilentlyContinue) {{ exit }}; Start-Sleep -Seconds 2; "
+                  f"Start-Process -FilePath {q(exe)}" + (f" -ArgumentList {q(arg_string)}" if files else ""))
+        # A hidden console, not DETACHED_PROCESS: PowerShell started fully detached exits without running (tested).
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        try:
+            subprocess.Popen(["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+                              "-Command", script], creationflags=flags, close_fds=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            self._add("error", f"Can't restart: {e}. Please restart Cura yourself.")
+            return
+        Logger.log("i", f"Claude Assistant: restarting Cura, reopening {len(files)} file(s)")
+        app.checkAndExitApplication()
+
     def _decline_pending(self) -> None:
         for row, waiter in list(self._approvals.items()):
             if not waiter[0].is_set():
@@ -485,6 +546,9 @@ class ClaudeAssistant(QObject, Extension):
     def _finished(self, _code: int) -> None:
         self._proc = None
         self._set_busy(False)
+        if self._restart_pending:
+            self._restart_pending = False
+            self._do_restart()
 
     # ---- plumbing -----------------------------------------------------------------------------------------------
     def _ensure_server(self) -> None:
