@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.1
+
+- Compatibility checks at start-up: the parts of Cura the plugin relies on (some of them Cura internals that can
+  change between versions) are checked once Cura's window is open. If one is missing in a different Cura version,
+  the features that need it are turned off with a plain explanation, instead of failing during a reply. This covers
+  Post Processing, the layer view and Follow print, restarting Cura, and installing plugins. Settings shows the
+  result, Claude is told what's unavailable, and the self-test reports it.
+- Automatic checks on GitHub for every change: lint, offline tests, the QML syntax check, and the build's check for
+  personal details.
+
 ## 1.2.0
 
 - First-run check: when the panel opens, the plugin checks that Claude Code is installed and signed in. If it isn't,

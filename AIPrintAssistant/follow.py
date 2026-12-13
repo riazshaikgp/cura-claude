@@ -123,6 +123,8 @@ class Follower:
             self._status(False, reason)
 
     def _follow(self) -> str:
+        if t.compat.FOLLOW in t.compat.disabled_tools:
+            return t.compat.disabled_tools[t.compat.FOLLOW]
         name, printer = t._pick_printer("")
         self._status(True, f"Checking {name}…")
         job = printer.follow_job()  # OctoPrint: downloads and reads the print file once

@@ -48,6 +48,7 @@ def run(report: Callable[[str], None], claude_exe: Optional[str] = None, mcp_url
     before_changes = json.dumps(t.list_changes({})["unsaved_overrides"], sort_keys=True, default=str)
     before_scripts = json.dumps(t.get_post_processing({})["active"], sort_keys=True, default=str)
     try:
+        step("Cura compatibility", lambda: _compat(), warn_only=True)
         step("Printer and profile", lambda: t.get_printer({})["active_printer"])
         step("Plate", lambda: f"{t.get_scene({})['object_count']} object(s)")
         step("Read settings", lambda: f"layer height {t.get_settings({'keys': ['layer_height']})['layer_height']['value']} mm")
@@ -147,6 +148,12 @@ def _layer_slider() -> str:
         t.on_main(lambda: t._app().getController().setActiveStage("PrepareStage"))
     return (f"layer 3 at {r['layer_top_z_mm']} mm, 2 mm is layer {by_height['layer']}, "
             f"top layer {top['layer']} of {top['total_layers']}")
+
+
+def _compat() -> str:
+    if t.compat.problems:
+        raise RuntimeError(t.compat.summary())
+    return "all features available"
 
 
 def _follow_check() -> str:

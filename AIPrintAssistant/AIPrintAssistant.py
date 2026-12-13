@@ -21,6 +21,7 @@ from UM.PluginRegistry import PluginRegistry
 from cura.CuraApplication import CuraApplication
 
 from . import claude_check
+from . import compat
 from . import cura_tools
 from . import follow
 from . import settings as plugin_settings
@@ -210,6 +211,7 @@ class AIPrintAssistant(QObject, Extension):
     def _createUi(self) -> None:
         app = CuraApplication.getInstance()
         plugin_settings.drop_old_group()
+        compat.run(lambda msg: Logger.log("w", "AI Print Assistant: " + msg))
         self._button = self._qml("AssistantButton.qml")
         if self._button is not None:
             app.addAdditionalComponent("saveButton", self._button.findChild(QObject, "aiPrintAssistantButton"))
@@ -551,6 +553,14 @@ class AIPrintAssistant(QObject, Extension):
     @pyqtProperty(str, notify=setupChanged)
     def setupCommand(self) -> str:
         return self._setup.get("command", "")
+
+    @pyqtProperty(str, notify=setupChanged)
+    def compatSummary(self) -> str:
+        return compat.summary()
+
+    @pyqtProperty(bool, notify=setupChanged)
+    def compatProblems(self) -> bool:
+        return bool(compat.problems)
 
     @pyqtProperty(bool, notify=setupChanged)
     def setupChecking(self) -> bool:
@@ -1267,6 +1277,9 @@ class AIPrintAssistant(QObject, Extension):
         if os.path.exists(src):
             with open(src, encoding="utf-8") as f:
                 text = f.read()
+        if compat.problems:  # what this Cura version can't do, so Claude doesn't promise it
+            text = text.rstrip() + "\n\n## Not available in this Cura version\n\n" + "\n".join(
+                f"- {m}" for m in compat.problems.values()) + "\n"
         notes = plugin_settings.user_notes()
         if notes:  # the user's own notes (Settings), kept in their Cura preferences, never in the plugin
             text = text.rstrip() + "\n\n## Notes from the user\n\n" + notes + "\n"

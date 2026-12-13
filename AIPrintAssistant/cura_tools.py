@@ -26,6 +26,7 @@ from UM.Scene.Iterator.DepthFirstIterator import DepthFirstIterator
 from UM.Scene.Selection import Selection
 from cura.CuraApplication import CuraApplication
 
+from . import compat
 from . import printers
 from . import settings as plugin_settings
 
@@ -1961,7 +1962,8 @@ def _sliced_gcode() -> str:
     their changes to the slice. Each of them marks the slice as done, so a later save doesn't apply them twice."""
     import io
     from UM.PluginRegistry import PluginRegistry
-    _app().getOutputDeviceManager().writeStarted.emit(_ClaudeOutput())
+    if "write_hooks" not in compat.problems:
+        _app().getOutputDeviceManager().writeStarted.emit(_ClaudeOutput())
     writer = PluginRegistry.getInstance().getPluginObject("GCodeWriter")
     stream = io.StringIO()
     if not writer.write(stream, None):
@@ -2253,7 +2255,7 @@ def _gcode_changes_on_write() -> List[str]:
             e = _script_entry(s, 0)
             text = ", ".join(f"{k} {v}" for k, v in e["settings"].items())
             out.append(f"{e['name']}" + (f" ({text[:110]}{'…' if len(text) > 110 else ''})" if text else ""))
-    except RuntimeError:
+    except Exception:  # Post Processing missing or different in this Cura version: nothing to list from it
         pass
     if gs.getProperty("arcwelder_enable", "value"):
         out.append("Arc Welder (G2/G3 arcs)")
@@ -2883,4 +2885,6 @@ _IMPL = {t["name"]: fn for t, fn in TOOLS}
 def call_tool(name: str, arguments: Dict[str, Any]) -> Any:
     if name not in _IMPL:
         raise KeyError(f"unknown tool {name}")
+    if name in compat.disabled_tools:
+        raise RuntimeError(compat.disabled_tools[name])
     return _IMPL[name](arguments)

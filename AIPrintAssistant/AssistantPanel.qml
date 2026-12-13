@@ -166,6 +166,13 @@ Rectangle
                     }
                     Cura.SecondaryButton { text: "Check again"; enabled: !manager.setupChecking; onClicked: manager.checkSetup() }
                 }
+                UM.Label
+                {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: manager.compatSummary
+                    color: manager.compatProblems ? UM.Theme.getColor("error") : UM.Theme.getColor("text_inactive")
+                }
 
                 UM.Label { text: "Model folders"; font: UM.Theme.getFont("default_bold") }
                 UM.Label

@@ -152,7 +152,7 @@ PowerShell helper starts it again with the plate's files, and the conversation r
 
 - `AIPrintAssistant/`: the plugin. `cura_tools.py` holds the tools, `AIPrintAssistant.py` the panel's logic and
   Claude Code runs, `AssistantPanel.qml` the panel, `printers.py` the Moonraker and OctoPrint connections,
-  `follow.py` Follow print, `claude_check.py` the first-run check, `selftest.py` the self-test,
+  `follow.py` Follow print, `claude_check.py` the first-run check, `compat.py` the compatibility checks, `selftest.py` the self-test,
   `mesh_check.py` the model check, `mcp_server.py` the tool server, `settings.py` the settings and installers.
 - The plugin's data folder is `%LOCALAPPDATA%\AIPrintAssistant` on Windows, `~/Library/Application
   Support/AIPrintAssistant` on macOS and `~/.local/share/AIPrintAssistant` on Linux. It holds `state.json`, attached
@@ -176,4 +176,12 @@ PowerShell helper starts it again with the plate's files, and the conversation r
   with the Qt version Cura 5.11 ships.
 - `uv run --python 3.12 python tests/test_mcp_with_claude.py` checks the tool server against the real Claude Code
   CLI with a fake tool.
+- `uv run --python 3.12 --with pytest pytest tests/test_offline.py` runs the tests that need no Cura (G-code reading,
+  printer states, Follow print matching, tab corners, the rename migration, spending, the first-run and
+  compatibility checks, OctoPrint discovery, the build's personal-details check), with stand-ins for Cura's modules.
+- GitHub runs lint, the offline tests and the build on Windows and Linux, and the QML check on Linux, for every push
+  and pull request (`.github/workflows/checks.yml`).
+- `compat.py` checks at start-up that the Cura internals the plugin relies on are there; a different Cura version
+  turns the affected features off with an explanation (Settings, Claude's instructions, the self-test) instead of
+  failing during a reply.
 - Inside Cura, the self-test (Settings) exercises the real tools.
