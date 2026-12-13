@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- AI Print Assistant icon: a chat bubble with a part being printed layer by layer, and a spark for "AI". -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1E3A8A"/>
+      <stop offset="1" stop-color="#0891B2"/>
+    </linearGradient>
+    <linearGradient id="part" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#22D3EE"/>
+      <stop offset="1" stop-color="#2563EB"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#0B1B4D" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#bg)"/>
+
+  <!-- chat bubble with its tail bottom left -->
+  <g filter="url(#shadow)">
+    <path d="M140 92 H372 A52 52 0 0 1 424 144 V312 A52 52 0 0 1 372 364 H214 L144 420 L156 364 H140
+             A52 52 0 0 1 88 312 V144 A52 52 0 0 1 140 92 Z" fill="#FFFFFF"/>
+  </g>
+
+  <!-- build plate -->
+  <rect x="150" y="318" width="212" height="12" rx="6" fill="#CBD5E1"/>
+
+  <!-- the part, printed in layers (widest at the bottom) -->
+  <g fill="url(#part)">
+    <rect x="178" y="292" width="156" height="22" rx="8"/>
+    <rect x="190" y="266" width="132" height="22" rx="8"/>
+    <rect x="202" y="240" width="108" height="22" rx="8"/>
+    <rect x="214" y="214" width="84" height="22" rx="8" opacity="0.85"/>
+  </g>
+  <!-- the layer being printed now: half done -->
+  <rect x="226" y="188" width="56" height="22" rx="8" fill="#22D3EE"/>
+
+  <!-- nozzle printing the current layer -->
+  <g fill="#334155">
+    <rect x="252" y="118" width="52" height="30" rx="6"/>
+    <path d="M262 148 H294 L284 172 H272 Z"/>
+  </g>
+  <rect x="273" y="172" width="10" height="16" rx="3" fill="#F59E0B"/>
+
+  <!-- spark: the AI -->
+  <path d="M410 54 C414 82 422 90 450 94 C422 98 414 106 410 134 C406 106 398 98 370 94 C398 90 406 82 410 54 Z"
+        fill="#FDE68A"/>
+  <path d="M452 140 C454 152 458 156 470 158 C458 160 454 164 452 176 C450 164 446 160 434 158 C446 156 450 152 452 140 Z"
+        fill="#FDE68A" opacity="0.9"/>
+</svg>

@@ -12,6 +12,9 @@
 
 ## Listing
 
+**Icon:** `marketplace/icon-512.png` (also 256 and 1024 px; `icon.svg` is the source). No Anthropic or UltiMaker
+logos or brand colours.
+
 **Name:** AI Print Assistant
 
 **Short description:** An AI chat panel for Cura, powered by Claude: ask it to set up prints, change settings,
