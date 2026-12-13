@@ -710,9 +710,9 @@ Rectangle
                         height: status === Image.Ready ? width * implicitHeight / Math.max(1, implicitWidth) : 0
                         fillMode: Image.PreserveAspectFit
                         asynchronous: true; cache: false
-                        source: info.image
+                        source: info.image || ""
                         opacity: designColumn.building ? 0.4 : 1.0
-                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: manager.openUrl(info.image) }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: if (info.image) manager.openUrl(info.image) }
                     }
                     UM.Label
                     {
