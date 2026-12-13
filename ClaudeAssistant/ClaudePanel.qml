@@ -286,6 +286,32 @@ Rectangle
                     color: UM.Theme.getColor("text_inactive")
                 }
 
+                UM.Label { text: "Self-test"; font: UM.Theme.getFont("default_bold") }
+                UM.Label
+                {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    color: UM.Theme.getColor("text_inactive")
+                    text: "Runs every tool once: adds a small test part and a support blocker to the plate, rotates, slices, "
+                          + "changes a setting and undoes it, then removes everything it added. Your models and settings stay as they are."
+                }
+                UM.CheckBox { id: selfTestClaude; text: "Include a quick Claude test (Haiku, a few tokens)"; checked: true }
+                Cura.SecondaryButton
+                {
+                    text: manager.selfTestRunning ? "Testing…" : "Run self-test"
+                    enabled: !manager.selfTestRunning && !manager.busy
+                    onClicked: manager.runSelfTest(selfTestClaude.checked)
+                }
+                TextEdit
+                {
+                    Layout.fillWidth: true
+                    visible: manager.selfTestReport.length > 0
+                    readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap
+                    font: UM.Theme.getFont("small"); color: UM.Theme.getColor("text")
+                    selectionColor: UM.Theme.getColor("text_selection")
+                    text: manager.selfTestReport
+                }
+
                 UM.Label { text: "OpenSCAD"; font: UM.Theme.getFont("default_bold") }
                 UM.Label
                 {

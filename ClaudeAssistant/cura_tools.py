@@ -415,7 +415,7 @@ def view_plate(args: Dict[str, Any]) -> Dict[str, Any]:
             paths.append(on_main(lambda v=v: grab(os.path.join(folder, f"plate_{stamp}_{v}.png"))))
     finally:
         on_main(lambda: restore_camera(saved))
-    if paths and show_image:
+    if paths and show_image and not args.get("quiet"):
         show_image(paths[0], "Build plate (" + ", ".join(views) + ")")
     return {"views": views, "note": "pictures of Cura's window: the 3D view with the plate, plus Cura's own panels "
                                     "around it; the Claude panel is hidden while capturing",
@@ -451,7 +451,7 @@ def _tower_scad(values: List[float], band_h: float, unit: str) -> str:
              "    cube([w, d, band_h]);",
              "    // label pressed 0.6 mm into the front face",
              "    translate([w / 2 - 3, 0.6, band_h / 2]) rotate([90, 0, 0]) linear_extrude(1)",
-             f"      text(str(labels[i]), size = min(5, band_h * 0.55), halign = \"center\", valign = \"center\");",
+             "      text(str(labels[i]), size = min(5, band_h * 0.55), halign = \"center\", valign = \"center\");",
              "    // 45 degree overhang on the right, to judge sagging",
              "    translate([w, -1, band_h * 0.15]) rotate([0, -45, 0]) cube([band_h, d + 2, band_h]);",
              "    // groove between bands",
@@ -1873,7 +1873,8 @@ TOOLS = [
           "views": {"type": "array", "items": {"type": "string",
                                                "enum": ["current", "iso", "front", "top", "left", "right"]},
                     "description": "Default ['iso']; up to 5"},
-          "width": {"type": "integer", "description": "Picture width in pixels (default 1280)"}},
+          "width": {"type": "integer", "description": "Picture width in pixels (default 1280)"},
+          "quiet": {"type": "boolean", "description": "Don't show the picture in the chat"}},
           "additionalProperties": False}}, view_plate),
     ({"name": "arrange_plate",
       "description": "Let Cura arrange all objects on the plate (its own Arrange All). Returns the plate afterwards.",

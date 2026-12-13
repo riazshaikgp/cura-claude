@@ -57,3 +57,11 @@ BOSL2 (optional; v2.0.791 installed 2026-12-13 at the user's request although it
 the release archive). When it is found, Claude is told to use it (rounding, threads, screws, gears, hinges, snap fits).
 If it is missing, Settings shows an "Install BOSL2" button: it downloads the latest GitHub release and installs the
 same files into OpenSCAD's own user library path (from `openscad --info`).
+
+Calibration: `calibration_tower` (temperature / flow / speed / fan / pressure-advance tower with labelled bands; the
+band plan is saved as `<design>.calibration.json` and applied by `send_to_printer`, which inserts M104 / M221 / M220 /
+M106 / SET_PRESSURE_ADVANCE at each band and drops Cura's later M104/M109 or M106/M107 for temperature/fan towers).
+Profiles: `list_changes`, `list_profiles`, `save_profile` (Cura's create-from-current), `use_profile` (no dialog;
+unsaved overrides stay). Chat: Effort drop-down (low…max) beside the model; multi-line prompt (Shift+Enter).
+Self-test (Settings): every tool once against a test part and blocker, change-and-undo, slice, optional Haiku round
+trip, clean-up, and a check that the plate and settings match what they were. Logged to cura.log too.

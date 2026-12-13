@@ -129,6 +129,9 @@ class ClaudeAssistant(QObject, Extension):
         self._conversation_cost = 0.0
         self._rebuilding = set()
         self._bosl2_progress = ""
+        self._selftest_running = False
+        self._selftest_lines = []
+        self._selfTestLine.connect(self._onSelfTestLine)
         self._bosl2Progress.connect(self._setBosl2Progress)
         self._active_model = ""
         self._busy = False
@@ -412,6 +415,57 @@ class ClaudeAssistant(QObject, Extension):
             return f"BOSL2 library{' ' + version if version else ''}: installed in {folder}"
         return ("BOSL2 library: not installed. Optional: it gives Claude threads, screws, gears, hinges and rounded "
                 "edges in designs. Its authors call it beta code.")
+
+    # ---- self-test ----------------------------------------------------------------------------------------------
+    selfTestChanged = pyqtSignal()
+    _selfTestLine = pyqtSignal(str)
+
+    @pyqtProperty(bool, notify=selfTestChanged)
+    def selfTestRunning(self) -> bool:
+        return self._selftest_running
+
+    @pyqtProperty(str, notify=selfTestChanged)
+    def selfTestReport(self) -> str:
+        return "\n".join(self._selftest_lines)
+
+    @pyqtSlot(bool)
+    def runSelfTest(self, with_claude: bool) -> None:
+        if self._selftest_running or self._busy:
+            return
+        from . import selftest
+        try:
+            self._ensure_server()
+            workdir = self._ensure_workdir()
+        except Exception as e:
+            self._selftest_lines = [f"✗ Couldn't start the tool server: {e}"]
+            self.selfTestChanged.emit()
+            return
+        self._selftest_running = True
+        self._selftest_lines = ["Running…"]
+        self.selfTestChanged.emit()
+        claude = _find_claude() if with_claude else None
+        url, token = self._server.url, self._server.token
+
+        def work():
+            try:
+                selftest.run(lambda line: self._selfTestLine.emit(line), claude, url, token, workdir)
+            except Exception as e:
+                self._selfTestLine.emit(f"✗ Self-test stopped: {e}")
+            finally:
+                self._selfTestLine.emit("")
+
+        threading.Thread(target=work, name="ClaudeAssistantSelfTest", daemon=True).start()
+
+    @pyqtSlot(str)
+    def _onSelfTestLine(self, line: str) -> None:
+        if not line:  # end of run
+            self._selftest_running = False
+            Logger.log("i", "Claude Assistant self-test: " + " | ".join(self._selftest_lines))
+        else:
+            if self._selftest_lines == ["Running…"]:
+                self._selftest_lines = []
+            self._selftest_lines.append(line)
+        self.selfTestChanged.emit()
 
     @pyqtProperty(bool, notify=settingsChanged)
     def bosl2Installed(self) -> bool:
