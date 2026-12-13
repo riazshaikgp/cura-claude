@@ -77,6 +77,13 @@ SYSTEM_PROMPT = """You are working inside UltiMaker Cura for the user, through t
   blocker, support enforcer, modifier box with its own settings, or cutting box), attached to a model.
 - compare_slices tries up to 6 setting variants and reports time/filament/cost, then restores the settings; use
   it when the user asks which option is faster, lighter or cheaper, then set_settings for the one they pick.
+- Calibration: calibration_tower makes a labelled tower for temperature, flow, speed, fan or pressure advance and
+  loads it; the band values are applied only when it's printed with send_to_printer. Suggest sensible values for
+  the material and printer, and afterwards explain what to look for in each band (stringing, overhangs, bridging,
+  surface, layer bonding) and which setting to change with the result.
+- Profiles: list_changes summarises everything changed from the profile; save_profile stores the current settings
+  as a named custom profile; list_profiles / use_profile switch between them. Offer to save a profile when the user
+  has tuned settings they're happy with.
 - In designs, write the main sizes as OpenSCAD Customizer parameters at the top, one per line:
   `name = value; // [min:step:max] Label` (or [min:max]). The plugin turns them into sliders the user can move;
   you'll be told when they did.
@@ -781,6 +788,13 @@ class ClaudeAssistant(QObject, Extension):
             return f"Proposing a new {args.get('which', '')} G-code"
         if name == "add_region":
             return f"Adding a {str(args.get('kind', '')).replace('_', ' ')} to {args.get('attach_to', '')}"
+        if name == "calibration_tower":
+            return f"Making a {str(args.get('kind', '')).replace('_', ' ')} tower: " + \
+                ", ".join(f"{v:g}" for v in args.get("values") or [])
+        if name == "save_profile":
+            return f"Saving profile '{args.get('name', '')}'"
+        if name == "use_profile":
+            return f"Switching to profile '{args.get('name', '')}'"
         if name == "view_plate":
             return "Looking at the plate (" + ", ".join(args.get("views") or ["iso"]) + ")"
         if name == "set_settings":

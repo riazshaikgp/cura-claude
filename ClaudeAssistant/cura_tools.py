@@ -428,6 +428,201 @@ def arrange_plate(_args: Dict[str, Any]) -> Dict[str, Any]:
     return get_scene({})
 
 
+# ---- calibration towers ------------------------------------------------------------------------------------------
+# A tower of labelled bands, built with OpenSCAD and loaded onto the plate. Its band plan is saved next to the design
+# (<name>.calibration.json). send_to_printer inserts the band's command where each band starts; for temperature and
+# fan towers it drops Cura's own later temperature / fan commands so they don't override the bands.
+
+CALIBRATION_KINDS = {
+    "temperature": {"command": "M104 S{v:g}", "unit": "°C", "drop": ("M104", "M109")},
+    "flow": {"command": "M221 S{v:g}", "unit": "%", "drop": ()},
+    "speed": {"command": "M220 S{v:g}", "unit": "%", "drop": ()},
+    "fan": {"command": "M106 S{fan}", "unit": "%", "drop": ("M106", "M107")},
+    "pressure_advance": {"command": "SET_PRESSURE_ADVANCE ADVANCE={v:g}", "unit": "", "drop": ()},
+}
+
+
+def _tower_scad(values: List[float], band_h: float, unit: str) -> str:
+    labels = [f"{v:g}" for v in values]
+    lines = [f"// Calibration tower: {len(values)} bands of {band_h} mm, bottom band first: {', '.join(labels)} {unit}",
+             "w = 30; d = 14; band_h = %s; // fixed: the band plan depends on it" % band_h, "$fn = 48;", "",
+             "for (i = [0:%d]) {" % (len(values) - 1),
+             "  translate([0, 0, i * band_h]) difference() {",
+             "    cube([w, d, band_h]);",
+             "    // label pressed 0.6 mm into the front face",
+             "    translate([w / 2 - 3, 0.6, band_h / 2]) rotate([90, 0, 0]) linear_extrude(1)",
+             f"      text(str(labels[i]), size = min(5, band_h * 0.55), halign = \"center\", valign = \"center\");",
+             "    // 45 degree overhang on the right, to judge sagging",
+             "    translate([w, -1, band_h * 0.15]) rotate([0, -45, 0]) cube([band_h, d + 2, band_h]);",
+             "    // groove between bands",
+             "    if (i > 0) translate([-1, -1, -0.01]) difference() { cube([w + 2, d + 2, 0.4]);"
+             " translate([1.6, 1.6, -1]) cube([w - 1.2, d - 1.2, 3]); }",
+             "  }", "}"]
+    return "labels = [" + ", ".join(f'"{l}"' for l in labels) + "];\n" + "\n".join(lines) + "\n"
+
+
+def calibration_tower(args: Dict[str, Any]) -> Dict[str, Any]:
+    kind = str(args.get("kind", ""))
+    if kind not in CALIBRATION_KINDS:
+        raise ValueError(f"kind is one of {list(CALIBRATION_KINDS)}")
+    values = [float(v) for v in (args.get("values") or [])]
+    if not 2 <= len(values) <= 12:
+        raise ValueError("give 2 to 12 values, bottom band first, e.g. [220, 215, 210, 205, 200]")
+    band_h = float(args.get("band_height_mm", 8))
+    if not 3 <= band_h <= 30:
+        raise ValueError("band_height_mm should be 3-30")
+    if kind == "fan" and not all(0 <= v <= 100 for v in values):
+        raise ValueError("fan values are percentages 0-100")
+    name = f"calibration_{kind}_tower"
+    spec = CALIBRATION_KINDS[kind]
+    result = build_design({"name": name, "scad": _tower_scad(values, band_h, spec["unit"])})
+    plan = {"design": name, "kind": kind, "values": values, "band_h": band_h, "height": band_h * len(values),
+            "bands": [{"from_z": round(i * band_h, 3), "to_z": round((i + 1) * band_h, 3), "value": v}
+                      for i, v in enumerate(values)]}
+    with open(os.path.join(plugin_settings.designs_folder(), name + ".calibration.json"), "w", encoding="utf-8") as f:
+        json.dump(plan, f, indent=1)
+    result.update({"calibration_plan": plan["bands"],
+                   "how_to_print": "Print it with send_to_printer: that's what adds the band changes. Saving the "
+                                   "G-code from Cura itself prints every band the same. Don't scale it."})
+    return result
+
+
+def _calibration_on_plate() -> Optional[Dict[str, Any]]:
+    """The band plan of a calibration tower on the plate, checked against its size (main thread)."""
+    folder = plugin_settings.designs_folder()
+    for n in _objects():
+        name = n.getName()[:-4] if n.getName().endswith(".stl") else ""
+        path = os.path.join(folder, name + ".calibration.json")
+        if name and os.path.isfile(path):
+            with open(path, encoding="utf-8") as f:
+                plan = json.load(f)
+            height = _box(n)["size_mm"]["z"]
+            if abs(height - plan["height"]) > 0.6:
+                raise RuntimeError(f"{n.getName()} is {height} mm tall but its bands add up to {plan['height']} mm; "
+                                   "it was scaled or rotated. Rebuild it with calibration_tower.")
+            return plan
+    return None
+
+
+def apply_calibration(gcode: str, plan: Dict[str, Any]) -> (str, List[str]):
+    """Insert each band's command before the first move above the band's bottom, from layer 0 on."""
+    spec = CALIBRATION_KINDS[plan["kind"]]
+    out, applied, z, started, band = [], [], 0.0, False, 0
+    for line in gcode.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(";LAYER:0"):
+            started = True
+        if started:
+            word = stripped.split(" ", 1)[0].upper()
+            if word in spec["drop"]:
+                out.append("; " + line + "  ; removed by Claude Assistant (calibration tower)")
+                continue
+            if word in ("G0", "G1"):
+                m = re.search(r"\bZ(-?\d+(?:\.\d+)?)", stripped)
+                if m:
+                    z = float(m.group(1))
+                    while band < len(plan["bands"]) and z > plan["bands"][band]["from_z"] + 0.001:
+                        v = plan["bands"][band]["value"]
+                        cmd = spec["command"].format(v=v, fan=round(v * 255 / 100))
+                        out.append(f"{cmd} ; calibration band {band + 1}: {v:g}{spec['unit']}")
+                        applied.append(f"z {plan['bands'][band]['from_z']:g}: {cmd}")
+                        band += 1
+        out.append(line)
+    return "\n".join(out) + "\n", applied
+
+
+# ---- profiles and a summary of changes -----------------------------------------------------------------------------
+
+def _profile_value(stack, key):
+    """What the setting would be without the user's overrides: the first container below "user" that sets it."""
+    for container in stack.getContainers()[1:]:
+        if key in container.getAllKeys():
+            raw = container.getProperty(key, "value")
+            if callable(raw):
+                try:
+                    return raw(stack)
+                except Exception:
+                    return None
+            return raw
+    return None
+
+
+def list_changes(_args: Dict[str, Any]) -> Dict[str, Any]:
+    def work():
+        gs, extruders = _stacks()
+
+        def overrides(stack, where):
+            out = []
+            for key in sorted(stack.userChanges.getAllKeys()):
+                d = gs.definition.findDefinitions(key=key)
+                out.append({"key": key, "label": d[0].label if d else key, "where": where,
+                            "value": stack.getProperty(key, "value"), "profile_value": _profile_value(stack, key),
+                            "unit": (d[0].unit or None) if d else None})
+            return out
+        changes = overrides(gs, "whole print")
+        for i, e in enumerate(extruders):
+            changes += overrides(e, f"extruder {i}")
+        objects = [{"object": n.getName(), "kind": _node_kind(n), "settings": _node_overrides(n)}
+                   for n in _objects() if _node_kind(n) != "model" or _node_overrides(n)]
+        qc = gs.qualityChanges
+        return {"printer": gs.getName(),
+                "profile": qc.getName() if qc.getId() != "empty_quality_changes" else gs.quality.getName(),
+                "custom_profile": qc.getId() != "empty_quality_changes",
+                "unsaved_overrides": changes, "objects_with_own_settings_or_regions": objects,
+                "note": "unsaved_overrides are on top of the profile; save_profile keeps them as a named profile"}
+    return on_main(work)
+
+
+def list_profiles(_args: Dict[str, Any]) -> Dict[str, Any]:
+    def work():
+        from cura.Machines.ContainerTree import ContainerTree
+        tree = ContainerTree.getInstance()
+        gs, _ = _stacks()
+        qualities = [{"name": g.name, "quality_type": qt, "available": bool(g.is_available)}
+                     for qt, g in tree.getCurrentQualityGroups().items()]
+        custom = [{"name": g.name, "based_on": g.quality_type} for g in tree.getCurrentQualityChangesGroups()]
+        qc = gs.qualityChanges
+        return {"printer": gs.getName(), "active": qc.getName() if qc.getId() != "empty_quality_changes" else gs.quality.getName(),
+                "built_in": qualities, "custom": custom}
+    return on_main(work)
+
+
+def save_profile(args: Dict[str, Any]) -> Dict[str, Any]:
+    name = re.sub(r"[^A-Za-z0-9 _\-.()]+", "", str(args.get("name", ""))).strip()[:60]
+    if not name:
+        raise ValueError("give the profile a name")
+
+    def work():
+        gs, _ = _stacks()
+        _app().getQualityManagementModel().createQualityChanges(name, activate_after_success=True)
+        return gs.qualityChanges.getName()
+    active = on_main(work)
+    return {"saved_and_active": active, "printer": on_main(lambda: _stacks()[0].getName()),
+            "note": "the overrides are now part of this custom profile (no longer unsaved); it's in Cura's profile list"}
+
+
+def use_profile(args: Dict[str, Any]) -> Dict[str, Any]:
+    want = str(args.get("name", "")).strip().lower()
+    if not want:
+        raise ValueError("give a profile name from list_profiles")
+
+    def work():
+        from cura.Machines.ContainerTree import ContainerTree
+        tree, mm = ContainerTree.getInstance(), _app().getMachineManager()
+        custom = [g for g in tree.getCurrentQualityChangesGroups() if g.name.lower() == want]
+        if custom:
+            mm.setQualityChangesGroup(custom[0], no_dialog=True)
+            return custom[0].name
+        built = [g for g in tree.getCurrentQualityGroups().values() if g.name.lower() == want and g.is_available]
+        if built:
+            mm.setQualityGroup(built[0], no_dialog=True)
+            return built[0].name
+        raise ValueError(f"no profile named '{args.get('name')}' for this printer (see list_profiles)")
+    active = on_main(work)
+    return {"active_profile": active, "note": "unsaved overrides, if any, are still on top of it",
+            "changes": list_changes({})}
+
+
 # ---- per-object settings and mesh regions --------------------------------------------------------------------------
 # Per-object settings live in each object's own settings stack (Cura's Per Model Settings tool). Regions are boxes
 # that Cura treats as support blockers, support enforcers or modifiers ("modify settings for overlaps"), attached
@@ -1482,6 +1677,13 @@ def send_to_printer(args: Dict[str, Any]) -> Dict[str, Any]:
     name, cfg = _pick_printer("")
     report = slice_and_report({})  # always send what's on the plate now, freshly sliced
     gcode = on_main(_sliced_gcode)
+    plan = on_main(_calibration_on_plate)
+    calibration = None
+    if plan:
+        gcode, applied = apply_calibration(gcode, plan)
+        if len(applied) != len(plan["bands"]):
+            raise RuntimeError(f"only {len(applied)} of {len(plan['bands'])} calibration bands could be placed")
+        calibration = {"kind": plan["kind"], "changes": applied}
     base = re.sub(r"[^A-Za-z0-9 _\-.]+", "", str(args.get("file_name") or report.get("job_name") or "claude_print"))
     file_name = (base.strip().replace(" ", "_")[:80] or "claude_print") + ".gcode"
     live = _live_state(cfg)
@@ -1500,6 +1702,7 @@ def send_to_printer(args: Dict[str, Any]) -> Dict[str, Any]:
              f"({report['material_length_m'][0] if report['material_length_m'] else '?'} m) of filament",
              f"Nozzle {temps[0]} °C, bed {temps[1]} °C",
              f"Printer now: {live['state']}, nozzle {live['nozzle']} °C, bed {live['bed']} °C",
+             (f"Calibration tower ({calibration['kind']}): " + ", ".join(calibration["changes"])) if calibration else "",
              "<b>Check that the bed is clear before starting.</b>"],
             accept="Start print", decline="Don't print",
             approved="Starting the print.", declined="Not printed.")) if request_approval else None
@@ -1515,7 +1718,7 @@ def send_to_printer(args: Dict[str, Any]) -> Dict[str, Any]:
     result = _moonraker_post(cfg["url"] + "/server/files/upload", cfg["api_key"], b"".join(parts),
                              f"multipart/form-data; boundary={boundary}", timeout=180)
     return {"printer": name, "file": file_name, "uploaded_bytes": len(gcode.encode("utf-8")),
-            "print_started": bool(result.get("print_started")), "slice": report,
+            "print_started": bool(result.get("print_started")), "slice": report, "calibration": calibration,
             "note": "Cura's post-processing scripts are not applied to files sent this way"}
 
 
@@ -1684,6 +1887,32 @@ TOOLS = [
       "inputSchema": {"type": "object", "properties": {
           "names": {"type": "array", "items": {"type": "string"}}},
           "required": ["names"], "additionalProperties": False}}, remove_objects),
+    ({"name": "calibration_tower",
+      "description": "Make a calibration tower of labelled bands (bottom band first) and load it onto the plate: "
+                     "temperature (°C), flow (%), speed (%), fan (%) or pressure_advance (Klipper). When it's sent "
+                     "with send_to_printer, each band gets its own value. Typical PLA temperature tower: "
+                     "[220, 215, 210, 205, 200, 195]. Afterwards tell the user what to look for in each band.",
+      "inputSchema": {"type": "object", "properties": {
+          "kind": {"type": "string", "enum": ["temperature", "flow", "speed", "fan", "pressure_advance"]},
+          "values": {"type": "array", "items": {"type": "number"}, "description": "2-12 values, bottom first"},
+          "band_height_mm": {"type": "number", "description": "Default 8"}},
+          "required": ["kind", "values"], "additionalProperties": False}}, calibration_tower),
+    ({"name": "list_changes",
+      "description": "Everything changed from the active profile: unsaved overrides (whole print and per extruder, "
+                     "with the profile's own value), objects with their own settings, and regions.",
+      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}, list_changes),
+    ({"name": "list_profiles",
+      "description": "The active printer's built-in quality profiles and the user's custom profiles, and which is active.",
+      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}, list_profiles),
+    ({"name": "save_profile",
+      "description": "Save the active profile plus all unsaved overrides as a new custom Cura profile with this name "
+                     "and make it active (Cura's 'Create profile from current settings').",
+      "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}},
+                      "required": ["name"], "additionalProperties": False}}, save_profile),
+    ({"name": "use_profile",
+      "description": "Switch the active printer to a built-in or custom profile by name (unsaved overrides stay).",
+      "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}},
+                      "required": ["name"], "additionalProperties": False}}, use_profile),
     ({"name": "set_object_settings",
       "description": "Settings for one object only (Cura's Per Model Settings), e.g. more walls or infill, or a "
                      "different layer height for one part. Only settings Cura allows per object are accepted.",
