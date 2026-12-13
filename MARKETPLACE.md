@@ -30,8 +30,8 @@ A chat panel inside Cura where you can ask Claude (Anthropic's AI model, through
 - design parts in OpenSCAD from a description, with sliders for the main sizes;
 - make calibration towers, add anti-warping tabs, support blockers and modifier regions;
 - add Post Processing scripts such as Pause at Height, and show any layer in Preview;
-- on Klipper printers connected through the MoonrakerConnection plugin: upload and start prints, pause, resume or
-  cancel, and follow the printing layer in Preview.
+- on printers connected through Cura's MoonrakerConnection (Klipper) or OctoPrint Connection plugins: upload and
+  start prints, pause, resume or cancel, and follow the printing layer in Preview.
 
 Anything that starts a print, changes start/end G-code, installs a plugin or restarts Cura waits for your click in
 the chat. "Undo this reply" puts the plate and settings back as they were before a prompt.
@@ -48,7 +48,7 @@ Not made by or affiliated with Anthropic or UltiMaker.
 ## Notes for reviewers
 
 - **Network:** the plugin runs a tool server on 127.0.0.1 only (random port, per-session bearer token) for the
-  Claude Code process it starts. It contacts the user's own Moonraker printers, the UltiMaker Marketplace API when
+  Claude Code process it starts. It contacts the user's own printers (Moonraker or OctoPrint), the UltiMaker Marketplace API when
   Claude searches it, and only on a button press in Settings, files.openscad.org (OpenSCAD portable zip, SHA-256
   fixed in `settings.py`) and GitHub (BOSL2 release).
 - **Other packages:** `install_plugin` downloads a Marketplace package, checks its MD5 and installs it through Cura's

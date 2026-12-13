@@ -26,6 +26,7 @@ from UM.Scene.Iterator.DepthFirstIterator import DepthFirstIterator
 from UM.Scene.Selection import Selection
 from cura.CuraApplication import CuraApplication
 
+from . import printers
 from . import settings as plugin_settings
 
 MAIN_THREAD_TIMEOUT = 60
@@ -1880,55 +1881,76 @@ def _moonraker_instances() -> Dict[str, Dict[str, Any]]:
     except ValueError:
         data = {}
     return {name: {"url": (cfg.get("url") or "").rstrip("/"), "api_key": cfg.get("api_key") or ""}
-            for name, cfg in data.items() if cfg.get("url")}
+            for name, cfg in (data or {}).items() if isinstance(cfg, dict) and cfg.get("url")}
 
 
-def _moonraker_get(url: str, api_key: str) -> Dict[str, Any]:
-    req = urllib.request.Request(url, headers={"X-Api-Key": api_key} if api_key else {})
-    with urllib.request.urlopen(req, timeout=8) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+def _octoprint_instances() -> Dict[str, Dict[str, Any]]:
+    """Printers linked to an OctoPrint in Cura's OctoPrint Connection plugin: {cura printer name: {url, api_key,
+    basic_auth}}. The plugin keeps the link (octoprint_id) and the API key (base64) in each printer's metadata, and
+    the address either in its manual instances or on the output device it made for a printer it discovered."""
+    def work():
+        prefs = _app().getPreferences()
+        try:
+            manual = json.loads(prefs.getValue("octoprint/manual_instances") or "{}")
+        except (ValueError, TypeError):
+            manual = {}
+        out = {}
+        for stack in _app().getContainerRegistry().findContainerStacks(type="machine"):
+            oid = stack.getMetaDataEntry("octoprint_id", "")
+            if not oid:
+                continue
+            raw_key = stack.getMetaDataEntry("octoprint_api_key", "") or ""
+            try:
+                api_key = base64.b64decode(raw_key.encode("ascii")).decode("ascii")
+            except (ValueError, UnicodeError):
+                api_key = raw_key
+            url, basic = "", ""
+            m = manual.get(oid) if isinstance(manual, dict) else None
+            if isinstance(m, dict) and m.get("address"):
+                path = str(m.get("path") or "/")
+                url = (f"{'https' if m.get('useHttps') else 'http'}://{m['address']}:{int(m.get('port') or 80)}"
+                       f"{path if path.startswith('/') else '/' + path}")
+                if m.get("userName") and m.get("password"):
+                    basic = f"{m['userName']}:{m['password']}"
+            else:
+                device = _app().getOutputDeviceManager().getOutputDevice(oid)
+                url = getattr(device, "_base_url", "") if device is not None else ""
+                basic = getattr(device, "_basic_auth_string", "") if device is not None else ""
+            if url:
+                out[stack.getName()] = {"url": url.rstrip("/"), "api_key": api_key, "basic_auth": basic}
+        return out
+    return on_main(work)
 
 
-def _fmt_secs(s: float) -> str:
-    s = int(max(0, s))
-    return f"{s // 3600} h {s % 3600 // 60:02d} min"
+def _printers() -> Dict[str, Any]:
+    """Every printer Claude can reach, by Cura printer name: Moonraker ones first, then OctoPrint ones."""
+    found: Dict[str, Any] = {}
+    for name, cfg in _octoprint_instances().items():
+        found[name] = printers.OctoPrintPrinter(name, cfg["url"], cfg["api_key"], cfg["basic_auth"])
+    for name, cfg in _moonraker_instances().items():
+        found[name] = printers.MoonrakerPrinter(name, cfg["url"], cfg["api_key"])
+    return found
 
 
-def _moonraker_post(url: str, api_key: str, body: bytes = b"", content_type: str = "application/json",
-                    timeout: float = 30) -> Dict[str, Any]:
-    headers = {"Content-Type": content_type}
-    if api_key:
-        headers["X-Api-Key"] = api_key
-    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8") or "{}")
+NO_PRINTERS = ("no printers are connected in Cura: set one up in the MoonrakerConnection plugin (Klipper) or the "
+               "OctoPrint Connection plugin")
 
 
 def _pick_printer(want: str) -> Any:
-    """(Cura printer name, Moonraker config) by part of the name or host; the active printer when empty."""
-    instances = _moonraker_instances()
-    if not instances:
-        raise RuntimeError("no printers are set up in Cura's Moonraker connection")
+    """(Cura printer name, printer) by part of the name or host; the active printer when empty."""
+    found = _printers()
+    if not found:
+        raise RuntimeError(NO_PRINTERS)
     if not want:
         active = on_main(lambda: _stacks()[0].getName())
-        if active not in instances:
-            raise RuntimeError(f"the active printer '{active}' has no Moonraker connection in Cura")
-        return active, instances[active]
+        if active not in found:
+            raise RuntimeError(f"the active printer '{active}' isn't connected through Moonraker or OctoPrint in Cura")
+        return active, found[active]
     want = want.lower()
-    hits = [(n, c) for n, c in instances.items()
-            if want in n.lower() or want in (urllib.parse.urlparse(c["url"]).hostname or "").lower()]
+    hits = [(n, p) for n, p in found.items() if want in n.lower() or want in p.host.lower()]
     if len(hits) != 1:
-        raise ValueError(f"'{want}' matches {len(hits)} printers; known: {', '.join(instances)}")
+        raise ValueError(f"'{want}' matches {len(hits)} printers; connected: {', '.join(found)}")
     return hits[0]
-
-
-def _live_state(cfg) -> Dict[str, Any]:
-    st = _moonraker_get(cfg["url"] + "/printer/objects/query?webhooks&print_stats=state,filename"
-                        "&extruder=temperature,target&heater_bed=temperature,target", cfg["api_key"])["result"]["status"]
-    return {"klipper": st.get("webhooks", {}).get("state"), "state": st.get("print_stats", {}).get("state"),
-            "file": st.get("print_stats", {}).get("filename"),
-            "nozzle": round(st.get("extruder", {}).get("temperature", 0)),
-            "bed": round(st.get("heater_bed", {}).get("temperature", 0))}
 
 
 def _sliced_gcode() -> str:
@@ -1949,7 +1971,7 @@ def _sliced_gcode() -> str:
 
 def send_to_printer(args: Dict[str, Any]) -> Dict[str, Any]:
     start = bool(args.get("start", True))
-    name, cfg = _pick_printer("")
+    name, printer = _pick_printer("")
     report = slice_and_report({})  # always send what's on the plate now, freshly sliced
     gcode = on_main(_sliced_gcode)
     on_write = on_main(_gcode_changes_on_write)
@@ -1962,9 +1984,11 @@ def send_to_printer(args: Dict[str, Any]) -> Dict[str, Any]:
         calibration = {"kind": plan["kind"], "changes": applied}
     base = re.sub(r"[^A-Za-z0-9 _\-.]+", "", str(args.get("file_name") or report.get("job_name") or "claude_print"))
     file_name = (base.strip().replace(" ", "_")[:80] or "claude_print") + ".gcode"
-    live = _live_state(cfg)
-    if live["klipper"] != "ready":
-        raise RuntimeError(f"{name}: Klipper is '{live['klipper']}', not ready")
+    live = printer.status()
+    if not live.get("reachable"):
+        raise RuntimeError(f"{name} can't be reached: {live.get('error')}")
+    if not live.get("ready"):
+        raise RuntimeError(f"{name} isn't ready ({live.get('firmware')}; {live.get('message') or live['state']})")
     if start and live["state"] in ("printing", "paused"):
         raise RuntimeError(f"{name} is {live['state']} ({live['file']}); not starting another print. "
                            "Use start=false to only upload it.")
@@ -1977,7 +2001,7 @@ def send_to_printer(args: Dict[str, Any]) -> Dict[str, Any]:
              f"About {report['print_time']}, {report['material_weight_g'][0] if report['material_weight_g'] else '?'} g "
              f"({report['material_length_m'][0] if report['material_length_m'] else '?'} m) of filament",
              f"Nozzle {temps[0]} °C, bed {temps[1]} °C",
-             f"Printer now: {live['state']}, nozzle {live['nozzle']} °C, bed {live['bed']} °C",
+             f"Printer now: {live['state']}, nozzle {live['nozzle_c']['now']} °C, bed {live['bed_c']['now']} °C",
              (f"Calibration tower ({calibration['kind']}): " + ", ".join(calibration["changes"])) if calibration else "",
              ("Applied to the G-code: " + "; ".join(on_write)) if on_write else "",
              "<b>Check that the bed is clear before starting.</b>"],
@@ -1985,17 +2009,10 @@ def send_to_printer(args: Dict[str, Any]) -> Dict[str, Any]:
             approved="Starting the print.", declined="Not printed.")) if request_approval else None
         if not answer:
             return {"printer": name, "status": "the user didn't approve starting the print; nothing was sent"}
-    boundary = "----AIPrintAssistant" + os.urandom(8).hex()
-    parts = []
-    for field, value in (("root", "gcodes"), ("print", "true" if start else "false")):
-        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"\r\n\r\n{value}\r\n'.encode())
-    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{file_name}"\r\n'
-                 f'Content-Type: application/octet-stream\r\n\r\n'.encode() + gcode.encode("utf-8") + b"\r\n")
-    parts.append(f"--{boundary}--\r\n".encode())
-    result = _moonraker_post(cfg["url"] + "/server/files/upload", cfg["api_key"], b"".join(parts),
-                             f"multipart/form-data; boundary={boundary}", timeout=180)
-    return {"printer": name, "file": file_name, "uploaded_bytes": len(gcode.encode("utf-8")),
-            "print_started": bool(result.get("print_started")), "slice": report, "calibration": calibration,
+    data = gcode.encode("utf-8")
+    result = printer.upload(file_name, data, start)
+    return {"printer": name, "connection": live["kind"], "file": file_name, "uploaded_bytes": len(data),
+            "print_started": result["print_started"], "slice": report, "calibration": calibration,
             "applied_on_write": on_write}
 
 
@@ -2003,8 +2020,8 @@ def print_control(args: Dict[str, Any]) -> Dict[str, Any]:
     action = str(args.get("action", ""))
     if action not in ("pause", "resume", "cancel"):
         raise ValueError("action is pause, resume or cancel")
-    name, cfg = _pick_printer(str(args.get("printer", "")))
-    live = _live_state(cfg)
+    name, printer = _pick_printer(str(args.get("printer", "")))
+    live = printer.status()
     allowed = {"pause": ("printing",), "resume": ("paused",), "cancel": ("printing", "paused")}[action]
     if live["state"] not in allowed:
         return {"printer": name, "status": f"not done: the printer is {live['state']}"}
@@ -2017,8 +2034,11 @@ def print_control(args: Dict[str, Any]) -> Dict[str, Any]:
         approved=f"{action.capitalize()} sent.", declined="Left as it is.")) if request_approval else None
     if not answer:
         return {"printer": name, "status": f"the user didn't approve; not {action}d"}
-    _moonraker_post(cfg["url"] + f"/printer/print/{action}", cfg["api_key"], b"{}")
-    return {"printer": name, "status": f"{action} sent", "now": _live_state(cfg)}
+    printer.control(action)
+    time.sleep(1.0)
+    now = printer.status()
+    return {"printer": name, "status": f"{action} sent",
+            "now": {k: now.get(k) for k in ("state", "file", "progress_pct", "nozzle_c", "bed_c", "message")}}
 
 
 def switch_printer(args: Dict[str, Any]) -> Dict[str, Any]:
@@ -2037,57 +2057,14 @@ def switch_printer(args: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def printer_status(args: Dict[str, Any]) -> Dict[str, Any]:
-    instances = _moonraker_instances()
-    if not instances:
-        raise RuntimeError("no printers are set up in Cura's Moonraker connection")
+    found = _printers()
+    if not found:
+        raise RuntimeError(NO_PRINTERS)
     want = str(args.get("printer", "")).lower().strip()
-    chosen = {n: c for n, c in instances.items()
-              if not want or want in n.lower() or want in urllib.parse.urlparse(c["url"]).hostname.lower()}
+    chosen = {n: p for n, p in found.items() if not want or want in n.lower() or want in p.host.lower()}
     if not chosen:
-        raise ValueError(f"no printer matches '{want}'; known: {', '.join(instances)}")
-    query = ("/printer/objects/query?webhooks&print_stats&display_status&virtual_sdcard"
-             "&extruder=temperature,target&heater_bed=temperature,target")
-    out = {}
-    for name, cfg in chosen.items():
-        host = urllib.parse.urlparse(cfg["url"]).hostname
-        try:
-            st = _moonraker_get(cfg["url"] + query, cfg["api_key"])["result"]["status"]
-        except Exception as e:
-            out[name] = {"host": host, "reachable": False, "error": str(e)}
-            continue
-        ps, ds, vs = st.get("print_stats", {}), st.get("display_status", {}), st.get("virtual_sdcard", {})
-        progress = ds.get("progress") or vs.get("progress") or 0
-        info = ps.get("info") or {}
-        entry = {
-            "host": host, "reachable": True,
-            "klipper": st.get("webhooks", {}).get("state"),
-            "state": ps.get("state"),  # standby / printing / paused / complete / cancelled / error
-            "file": ps.get("filename") or None,
-            "progress_pct": round(progress * 100, 1),
-            "layer": f'{info.get("current_layer")}/{info.get("total_layer")}' if info.get("total_layer") else None,
-            "printing_for": _fmt_secs(ps.get("print_duration", 0)) if ps.get("filename") else None,
-            "filament_used_m": round((ps.get("filament_used") or 0) / 1000, 2),
-            "nozzle_c": {"now": round(st.get("extruder", {}).get("temperature", 0), 1), "target": st.get("extruder", {}).get("target")},
-            "bed_c": {"now": round(st.get("heater_bed", {}).get("temperature", 0), 1), "target": st.get("heater_bed", {}).get("target")},
-            "message": ds.get("message") or ps.get("message") or None,
-        }
-        if ps.get("filename"):
-            # The slicer's own estimate (from the file's metadata) is far better early on than extrapolating progress.
-            try:
-                meta = _moonraker_get(cfg["url"] + "/server/files/metadata?filename="
-                                      + urllib.parse.quote(ps["filename"]), cfg["api_key"])["result"]
-                est = meta.get("estimated_time")
-            except Exception:
-                est = None
-            if est:
-                entry["slicer_estimate"] = _fmt_secs(est)
-            if ps.get("state") in ("printing", "paused"):
-                if est:
-                    entry["time_left_estimate"] = _fmt_secs(est * (1 - progress))
-                elif progress > 0.05:
-                    entry["time_left_estimate"] = _fmt_secs(ps.get("print_duration", 0) / progress - ps.get("print_duration", 0))
-        out[name] = entry
-    return {"printers": out}
+        raise ValueError(f"no printer matches '{want}'; connected: {', '.join(found)}")
+    return {"printers": {name: p.status() for name, p in chosen.items()}}
 
 
 # ---- other plugins: Post Processing scripts, installed plugins, automatic slicing ----------------------------------
@@ -2797,7 +2774,8 @@ TOOLS = [
           "reason": {"type": "string", "description": "One sentence shown to the user"}},
           "required": ["reason"], "additionalProperties": False}}, restart_cura),
     ({"name": "send_to_printer",
-      "description": "Slice the plate on the active printer and upload the G-code to that printer through Moonraker. "
+      "description": "Slice the plate on the active printer and upload the G-code to it, through Moonraker (Klipper) or "
+                     "OctoPrint, whichever Cura's connection plugins have it on. "
                      "With start=true (default) the user first gets a Start print / Don't print card showing time, "
                      "filament and temperatures; nothing is sent unless they approve. start=false only uploads the "
                      "file (no card). Refuses to start while the printer is printing or paused.",
@@ -2817,8 +2795,10 @@ TOOLS = [
       "inputSchema": {"type": "object", "properties": {"printer": {"type": "string"}},
                       "required": ["printer"], "additionalProperties": False}}, switch_printer),
     ({"name": "printer_status",
-      "description": "Live status of the real printers through Moonraker (read-only): Klipper state, print state, file, "
-                     "progress, layer, time printing and estimated time left, temperatures. Optionally one printer, matched "
+      "description": "Live status of the real printers connected in Cura through Moonraker (Klipper) or OctoPrint "
+                     "(read-only): connection and firmware state, print state (standby / printing / paused / "
+                     "complete / cancelled / error / offline), whether it's ready for a new print, file, "
+                     "progress, layer (Klipper), time printing and estimated time left, temperatures. Optionally one printer, matched "
                      "by part of its Cura name or host name.",
       "inputSchema": {"type": "object", "properties": {
           "printer": {"type": "string", "description": "Part of the printer's Cura name or host name; empty = all"}},

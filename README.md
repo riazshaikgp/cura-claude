@@ -2,7 +2,7 @@
 
 An unofficial Cura 5.11 plugin that puts an AI chat panel inside Cura's main window. Anthropic's Claude answers,
 through Claude Code (`claude -p`), with only this plugin's Cura tools: it can read and change the plate and settings, slice, design parts in OpenSCAD,
-drive Cura's other plugins, and print through Moonraker. Claude Code's built-in tools (files, shell) are switched off;
+drive Cura's other plugins, and print through Moonraker (Klipper) or OctoPrint. Claude Code's built-in tools (files, shell) are switched off;
 the Cura tools are served by an MCP server inside the plugin on 127.0.0.1 (random port, per-session bearer token).
 
 Not made by or affiliated with Anthropic or UltiMaker. Licensed under the LGPLv3 (`AIPrintAssistant/LICENSE`, with the
@@ -10,7 +10,7 @@ GPLv3 it builds on in `AIPrintAssistant/COPYING`).
 
 **Your data:** Claude runs through your own Claude Code sign-in. Your prompts, attached pictures, and what the tools
 return (Cura settings, plate pictures, printer status, design files) go to Anthropic as part of the conversation. The
-plugin itself sends nothing anywhere else. It contacts only your own printers' Moonraker, the UltiMaker Marketplace
+plugin itself sends nothing anywhere else. It contacts only your own printers (Moonraker or OctoPrint), the UltiMaker Marketplace
 when Claude searches it, and the download sites of the OpenSCAD and BOSL2 installers when you press their buttons.
 
 ## Requirements
@@ -18,8 +18,9 @@ when Claude searches it, and the download sites of the OpenSCAD and BOSL2 instal
 - UltiMaker Cura 5.11. Made and tested on Windows. On macOS and Linux everything except restarting Cura from the
   chat and the OpenSCAD installer should work, but it hasn't been tested there.
 - Claude Code on the command line, signed in (`claude auth login`).
-- Optional: OpenSCAD 2021.01 for designs (Settings can install it), BOSL2 (Settings can install it), Klipper printers
-  with Moonraker set up in Cura's MoonrakerConnection plugin for printing and Follow print.
+- Optional: OpenSCAD 2021.01 for designs (Settings can install it), BOSL2 (Settings can install it), and for
+  printing and Follow print, printers connected in Cura through the MoonrakerConnection plugin (Klipper) or the
+  OctoPrint Connection plugin. The plugin uses their existing setup; there's nothing to set up again.
 
 ## Install
 
@@ -47,11 +48,12 @@ to the left or right edge and can be resized.
   printer and profile, setting overrides, objects (added, removed, moved, per-object settings), start/end G-code and
   Post Processing scripts. The last 30 prompts can be undone, until Cura closes. Claude is told when it's used.
 - **Follow print** keeps Cura's Preview layer slider on the layer the active printer is printing. It starts only when
-  the plate matches the print on that printer: the same objects by name (Klipper's `exclude_object` list, or the
-  file name when the file has none), each object's footprint within 1.5 mm or 3 % (either way round), and the print's
-  height within 0.6 mm or 2 %. Otherwise the line beside the button says what differs. Every 3 s it reads the
-  printer's G-code Z (the lower of the last two readings, so a Z-hop doesn't count) and shows the sliced layer at
-  that height; it slices and opens Preview first if needed. It stops by itself, saying why, when the print ends, the
+  the plate matches the print on that printer: the same objects by name (Klipper's `exclude_object` list; for
+  OctoPrint, Cura's `;MESH:` sections in the print file, which it downloads once; or the file name when neither
+  names them), each object's footprint within 1.5 mm or 3 % (either way round), and the print's height within
+  0.6 mm or 2 %. Otherwise the line beside the button says what differs. Every 3 s it reads where the printer is
+  (Klipper: the G-code Z, the lower of the last two readings so a Z-hop doesn't count; OctoPrint: the height of the
+  layer at its position in the file) and shows the sliced layer at that height; it slices and opens Preview first if needed. It stops by itself, saying why, when the print ends, the
   plate or active printer changes, you move the slider or leave Preview, or the printer stops answering for 15 s.
 - **Approval cards:** anything that starts a print, pauses / resumes / cancels one, changes start/end G-code,
   installs a plugin or restarts Cura waits for the user's click on a card in the chat.
@@ -109,7 +111,9 @@ SET_PRESSURE_ADVANCE at each band, and for temperature and fan towers it drops C
 `add_tabs` adds anti-warping tabs: discs (default 10 mm, two layers) attached to a model at the sharp corners of its
 outer footprint, or at given positions; Cura's Remove Mesh Intersection keeps the overlap from printing twice.
 
-**Printing (Moonraker):** `printer_status` (read-only: state, progress, layer, time left, temperatures),
+**Printing (Moonraker or OctoPrint):** the printers connected in Cura's MoonrakerConnection (Klipper) and OctoPrint
+Connection plugins, using their addresses and API keys (`printers.py`). `printer_status` (read-only: state,
+progress, layer on Klipper, time left, temperatures),
 `send_to_printer` (slices, writes G-code with Cura's own writer and uploads it to the active printer; starting needs a
 Start print card and is refused while the printer is busy; `start=false` only uploads), `print_control` (pause,
 resume or cancel, each approved), `switch_printer`, `get_machine_gcode` and `change_machine_gcode` (start/end G-code;
@@ -135,7 +139,8 @@ PowerShell helper starts it again with the plate's files, and the conversation r
 ## Files
 
 - `AIPrintAssistant/`: the plugin. `cura_tools.py` holds the tools, `AIPrintAssistant.py` the panel's logic and
-  Claude Code runs, `AssistantPanel.qml` the panel, `follow.py` Follow print, `selftest.py` the self-test,
+  Claude Code runs, `AssistantPanel.qml` the panel, `printers.py` the Moonraker and OctoPrint connections,
+  `follow.py` Follow print, `selftest.py` the self-test,
   `mesh_check.py` the model check, `mcp_server.py` the tool server, `settings.py` the settings and installers.
 - The plugin's data folder is `%LOCALAPPDATA%\AIPrintAssistant` on Windows, `~/Library/Application
   Support/AIPrintAssistant` on macOS and `~/.local/share/AIPrintAssistant` on Linux. It holds `state.json`, attached

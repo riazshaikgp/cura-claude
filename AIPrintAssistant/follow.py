@@ -1,24 +1,23 @@
 """Follow print progress: keep Cura's Preview layer slider on the layer the active printer is printing.
 
-It follows only while the plate matches the print: the same objects (by name, as Klipper's exclude_object lists them,
-or the file name when the file has no object list) at the same size (each object's footprint and the print's height).
-The layer is the sliced layer containing the printer's current Z (Klipper's own layer counter is usually empty for
-Cura files). A worker thread polls Moonraker every few seconds; Cura's scene and slider are only touched on the main
-thread (through cura_tools.on_main).
+It follows only while the plate matches the print: the same objects (by name, as Klipper's exclude_object lists them
+or, for OctoPrint, as Cura's ;MESH: sections in the print file name them; the file name when there's no object list)
+at the same size (each object's footprint and the print's height). The layer is the sliced layer containing the
+printer's current Z: the toolhead's Z from Moonraker, or for OctoPrint the height of the layer at its position in the
+file. A worker thread polls the printer every few seconds (printers.py); Cura's scene and slider are only touched on
+the main thread (through cura_tools.on_main).
 
 Following stops by itself when the print ends, the plate or the active printer changes, the user moves the slider or
 leaves Preview, or the printer can't be reached for a while.
 """
 import re
 import threading
-import urllib.parse
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import cura_tools as t
 
 POLL_S = 3.0
-QUERY = ("/printer/objects/query?print_stats=state,filename&exclude_object=objects"
-         "&gcode_move=gcode_position&webhooks=state")
+BUSY = ("printing", "paused")
 
 
 def _norm(name: str) -> str:
@@ -114,9 +113,6 @@ class Follower:
         except Exception:
             pass
 
-    def _query(self, cfg) -> Dict[str, Any]:
-        return t._moonraker_get(cfg["url"] + QUERY, cfg["api_key"])["result"]["status"]
-
     def _run(self) -> None:
         reason = ""
         try:
@@ -127,20 +123,19 @@ class Follower:
             self._status(False, reason)
 
     def _follow(self) -> str:
-        printer, cfg = t._pick_printer("")
-        self._status(True, f"Checking {printer}…")
-        st = self._query(cfg)
-        state = st.get("print_stats", {}).get("state")
-        if state not in ("printing", "paused"):
-            return f"{printer} isn't printing ({state or 'unknown'})"
-        file_name = st["print_stats"].get("filename") or ""
-        meta = t._moonraker_get(cfg["url"] + "/server/files/metadata?filename=" + urllib.parse.quote(file_name),
-                                cfg["api_key"]).get("result", {})
-        objects = (st.get("exclude_object") or {}).get("objects") or []
-        ok, why = match(t.on_main(_plate_models), objects, file_name, meta.get("object_height"))
+        name, printer = t._pick_printer("")
+        self._status(True, f"Checking {name}…")
+        job = printer.follow_job()  # OctoPrint: downloads and reads the print file once
+        if job["state"] not in BUSY:
+            return f"{name} isn't printing ({job['state'] or 'unknown'})"
+        file_name = job["file"]
+        ok, why = match(t.on_main(_plate_models), job["objects"], file_name, job["height"])
         if not ok:
             return "Not following: " + why
-        z = float(st["gcode_move"]["gcode_position"][2])
+        pos = printer.follow_position()
+        if pos.get("z") is None:
+            return f"Not following: {name} doesn't report where the print is"
+        z = float(pos["z"])
         t.show_layer({"layer": 1})  # slices if needed, opens Preview and waits for the layer view
         heights = t.on_main(t._layer_heights)
         view = t.on_main(lambda: t._app().getController().getView("SimulationView"))
@@ -150,25 +145,24 @@ class Follower:
             return view.getCurrentLayer() + 1
         last_set, recent, failures = t.on_main(first_move), [z], 0
         plate = t.on_main(_plate_models)
-        self._status(True, f"Following {printer}: layer {last_set} of {len(heights)} ({z:.2f} mm)")
+        self._status(True, f"Following {name}: layer {last_set} of {len(heights)} ({z:.2f} mm)")
         while not self._stop.wait(POLL_S):
             try:
-                st = self._query(cfg)
+                pos = printer.follow_position()
                 failures = 0
             except Exception:
                 failures += 1
                 if failures >= 5:
-                    return f"stopped: {printer} hasn't answered for {failures * POLL_S:.0f} s"
+                    return f"stopped: {name} hasn't answered for {failures * POLL_S:.0f} s"
                 continue
-            ps = st.get("print_stats", {})
-            if ps.get("filename") != file_name or ps.get("state") not in ("printing", "paused"):
-                return f"stopped: the print on {printer} ended ({ps.get('state')})"
+            if pos.get("file") != file_name or pos.get("state") not in BUSY:
+                return f"stopped: the print on {name} ended ({pos.get('state')})"
 
             def check_cura():
                 stage = t._app().getController().getActiveStage()
                 if stage is None or stage.getPluginId() != "PreviewStage":
                     return "you left Preview"
-                if t._stacks()[0].getName() != printer:
+                if t._stacks()[0].getName() != name:
                     return "the active printer changed"
                 if _plate_models() != plate:
                     return "the plate changed"
@@ -178,7 +172,9 @@ class Follower:
             why = t.on_main(check_cura)
             if why:
                 return "stopped: " + why
-            z = float(st["gcode_move"]["gcode_position"][2])
+            if pos.get("z") is None:
+                continue
+            z = float(pos["z"])
             recent = (recent + [z])[-2:]
             layer = layer_for_z(heights, min(recent))  # the lower of two readings skips a Z-hop
             if layer != last_set:
@@ -186,6 +182,6 @@ class Follower:
                     view.setLayer(n - 1)
                     return view.getCurrentLayer() + 1
                 last_set = t.on_main(move)
-            paused = " (paused)" if ps.get("state") == "paused" else ""
-            self._status(True, f"Following {printer}: layer {last_set} of {len(heights)} ({z:.2f} mm){paused}")
+            paused = " (paused)" if pos.get("state") == "paused" else ""
+            self._status(True, f"Following {name}: layer {last_set} of {len(heights)} ({z:.2f} mm){paused}")
         return "Stopped following"

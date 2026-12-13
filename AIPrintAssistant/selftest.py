@@ -54,7 +54,7 @@ def run(report: Callable[[str], None], claude_exe: Optional[str] = None, mcp_url
         step("Search settings", lambda: f"{len(t.search_settings({'query': 'infill'})['matches'])} matches for 'infill'")
         step("Changes summary", lambda: f"{len(t.list_changes({})['unsaved_overrides'])} unsaved override(s)")
         step("Profiles", lambda: f"active: {t.list_profiles({})['active']}")
-        step("Printers (Moonraker)", lambda: ", ".join(
+        step("Printers (Moonraker / OctoPrint)", lambda: ", ".join(
             f"{n}: {p.get('state') if p.get('reachable') else 'unreachable'}"
             for n, p in t.printer_status({})["printers"].items()), warn_only=True)
         step("Marketplace search", lambda: f"{len(t.search_marketplace({'query': 'arc', 'limit': 3})['results'])} results",
@@ -151,15 +151,13 @@ def _layer_slider() -> str:
 
 def _follow_check() -> str:
     """Read-only: would "Follow print" follow now? The self-test part is left out of the plate."""
-    printer, cfg = t._pick_printer("")
-    st = t._moonraker_get(cfg["url"] + follow.QUERY, cfg["api_key"])["result"]["status"]
-    state = st.get("print_stats", {}).get("state")
-    if state not in ("printing", "paused"):
-        return f"{printer} isn't printing ({state}); nothing to follow"
+    name, printer = t._pick_printer("")
+    job = printer.follow_job()
+    if job["state"] not in follow.BUSY:
+        return f"{name} isn't printing ({job['state']}); nothing to follow"
     models = [m for m in t.on_main(follow._plate_models) if not m["name"].startswith(TEST_NAME)]
-    ok, why = follow.match(models, (st.get("exclude_object") or {}).get("objects") or [],
-                           st["print_stats"].get("filename") or "", None)
-    return ("would follow: " if ok else "wouldn't follow: ") + why
+    ok, why = follow.match(models, job["objects"], job["file"], job["height"])
+    return f"{name} ({printer.kind}): " + ("would follow: " if ok else "wouldn't follow: ") + why
 
 
 def _tabs(part: str) -> str:

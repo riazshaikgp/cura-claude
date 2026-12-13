@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0
+
+- OctoPrint: printers connected through Cura's OctoPrint Connection plugin work like Klipper ones. You can check
+  their status, upload and start prints after approval, and pause, resume or cancel. Follow print works too: it
+  reads the print file's objects and layers and follows OctoPrint's position in the file.
+- `printer_status` reports every connected printer in the same form, including whether it's ready for a new print.
+
 ## 1.0.0
 
 First Marketplace release.
