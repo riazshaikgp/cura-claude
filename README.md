@@ -1,99 +1,139 @@
 # Claude Assistant for Cura
 
-A Cura 5.11 plugin: a "Claude" panel docked inside Cura's main window (left or right edge, resizable; toggled by
-the "Claude" button next to Slice or Extensions → Claude Assistant → Show / hide panel) that runs Claude Code
-(`claude -p`) with only this plugin's Cura tools. Claude Code's built-in tools are switched off; the Cura tools
-are served by an MCP server inside the plugin on 127.0.0.1 (random port, per-session bearer token).
+A Cura 5.11 plugin that puts a "Claude" chat panel inside Cura's main window. Claude Code (`claude -p`) runs behind it
+with only this plugin's Cura tools: it can read and change the plate and settings, slice, design parts in OpenSCAD,
+drive Cura's other plugins, and print through Moonraker. Claude Code's built-in tools (files, shell) are switched off;
+the Cura tools are served by an MCP server inside the plugin on 127.0.0.1 (random port, per-session bearer token).
 
-- `ClaudeAssistant/` is the plugin (copy it to `%APPDATA%\cura\5.11\plugins\ClaudeAssistant\ClaudeAssistant` with `install.ps1`, Cura closed).
-- Or build `dist\ClaudeAssistant-<version>.curapackage` with `uv run --python 3.12 python build_package.py` and drag it
-  onto Cura's window; Cura installs it (replacing an `install.ps1` copy) when it restarts.
-- `ClaudeAssistant/workspace_CLAUDE.md` is copied to `%LOCALAPPDATA%\ClaudeAssistant\workspace\CLAUDE.md`, the folder Claude Code runs in.
-- `tests/test_mcp_with_claude.py` checks the tool server against the real Claude Code CLI with a fake tool.
+## Requirements
 
-Tools: `get_printer`, `get_scene`, `get_settings`, `search_settings`, `slice_and_report`; `set_settings`,
-`reset_settings`, `undo_settings_change` (user-changes layer only, Cura's hard limits enforced, no `machine_*`);
-`transform_object` (rotate/mirror/scale/move in the printer frame, then drop to the plate), `arrange_plate`;
-`view_plate` (pictures of Cura's 3D view from the current camera or iso/front/top/left/right, Claude panel hidden
-while capturing, camera restored; shown in the chat and sent to Claude);
-`clear_plate`, `remove_objects` (undoable with Ctrl+Z); `search_marketplace`, `install_plugin` (download, MD5 check,
-then an Install/Decline card in the chat: only the user's click installs; Cura loads it after a restart);
-`restart_cura` (Restart now / Not now card; Cura exits through its own exit checks once the reply ends, a hidden
-PowerShell helper waits for the process to end and starts Cura again with the plate's files; the Claude session resumes); `find_models`, `open_model`; `printer_status` (Moonraker, read-only); `build_design`, `read_design`, `list_designs`
-(OpenSCAD: Claude writes the script, the plugin renders it with a time limit, loads the STL, and renders iso/front/top
-previews that appear in the chat and are sent back to Claude so it can check its own design).
+- Windows, UltiMaker Cura 5.11.
+- Claude Code on the command line, signed in (`claude auth login`).
+- Optional: OpenSCAD 2021.01 for designs (Settings can install it), BOSL2 (Settings can install it), Klipper printers
+  with Moonraker set up in Cura's MoonrakerConnection plugin for printing and Follow print.
 
-The chat streams Claude's reply and its summarised thinking (collapsible) as they are written, shows each tool call
-with its result (✓ / ✗), and renders Markdown.
+## Install
 
-Settings (panel → ⚙ Settings, stored in cura.cfg `[claude_assistant]`): default model folders, designs folder, web search
-(Claude Code's WebSearch/WebFetch, on by default),
-OpenSCAD location (found automatically when installed in Program Files).
-Needs Claude Code signed in on the command line (`claude auth login`).
+- With Cura closed: `powershell -ExecutionPolicy Bypass -File install.ps1` copies `ClaudeAssistant/` to
+  `%APPDATA%\cura\5.11\plugins\ClaudeAssistant\ClaudeAssistant`.
+- Or build `dist\ClaudeAssistant-<version>.curapackage` with `uv run --python 3.12 python build_package.py` and drag
+  it onto Cura's window; Cura installs it (replacing an `install.ps1` copy) when it restarts.
 
-A Model drop-down under the prompt picks the Claude model (Default, Opus, Sonnet, Haiku: Claude Code aliases for
-the newest of each; Fable is left out because it needs usage credits on a Pro plan); the line beside it shows the
-model that answered last.
+Open the panel with the "Claude" button next to Slice, or Extensions → Claude Assistant → Show / hide panel. It docks
+to the left or right edge and can be resized.
 
-State across Cura restarts (`%LOCALAPPDATA%\ClaudeAssistant\state.json`, saved after every reply and when Cura closes):
-the chat rows and Claude session id, and the plate (each object's file, position, orientation, scale). At start the
-chat is shown again and continues, and the objects are reloaded and put back once Cura's printer and build volume
-are ready. Both can be switched off in the settings. Objects made inside Cura and per-object settings aren't kept.
+## The panel
 
-Printing: `send_to_printer` (slices, writes G-code with Cura's own writer, uploads to the active printer's Moonraker;
-starting needs a Start print card; refuses while the printer is busy), `print_control` (pause / resume / cancel, each
-approved), `switch_printer`. Post-processing scripts are not applied to files sent this way.
-Start/end G-code: `get_machine_gcode`, `change_machine_gcode` (approve a diff; old text backed up in
-`%LOCALAPPDATA%\ClaudeAssistant\gcode-backups`).
-Per object: `set_object_settings`, `clear_object_settings`, `add_region` (support blocker / enforcer / modifier /
-cutting box attached to a model). `compare_slices` slices up to 6 setting variants and restores the settings.
-Designs with OpenSCAD Customizer parameters (`w = 40; // [10:1:100] Width`) get a card with sliders; releasing a
-slider rebuilds the part without Claude, and Claude is told on the next prompt.
-Pictures can be attached (📎 or drag onto the panel); they are sent with the prompt through Claude Code's
-stream-json input (scaled to 1568 px, kept in `%LOCALAPPDATA%\ClaudeAssistant\attachments`).
-Each reply ends with its time, tokens and estimated API cost (on a subscription this is an estimate, not a charge).
+- **Chat:** Claude's reply and its summarised thinking (collapsible; can be hidden in Settings) stream in as they're
+  written, with each tool call and its result (✓ / ✗). Markdown is rendered. The prompt takes several lines
+  (Shift+Enter for a new line). Each reply ends with its time, tokens and estimated API cost (on a subscription that's
+  an estimate, not a charge).
+- **Model and Effort** drop-downs under the prompt: Default, Opus, Sonnet or Haiku (Claude Code's aliases for the
+  newest of each; Fable is left out because it needs usage credits on a Pro plan), and effort Default, Low … Max. The
+  line beside them shows the model that answered last.
+- **Pictures:** attach up to 5 with 📎 or by dropping them on the panel; they're scaled to 1568 px and sent with the
+  prompt.
+- **Undo this reply** under each reply puts the plate and settings back as they were before that prompt: the active
+  printer and profile, setting overrides, objects (added, removed, moved, per-object settings), start/end G-code and
+  Post Processing scripts. The last 30 prompts can be undone, until Cura closes. Claude is told when it's used.
+- **Follow print** keeps Cura's Preview layer slider on the layer the active printer is printing. It starts only when
+  the plate matches the print on that printer: the same objects by name (Klipper's `exclude_object` list, or the
+  file name when the file has none), each object's footprint within 1.5 mm or 3 % (either way round), and the print's
+  height within 0.6 mm or 2 %. Otherwise the line beside the button says what differs. Every 3 s it reads the
+  printer's G-code Z (the lower of the last two readings, so a Z-hop doesn't count) and shows the sliced layer at
+  that height; it slices and opens Preview first if needed. It stops by itself, saying why, when the print ends, the
+  plate or active printer changes, you move the slider or leave Preview, or the printer stops answering for 15 s.
+- **Approval cards:** anything that starts a print, pauses / resumes / cancels one, changes start/end G-code,
+  installs a plugin or restarts Cura waits for the user's click on a card in the chat.
+- **Across Cura restarts** the conversation and the plate (each object's file, position, orientation, scale) come
+  back (`%LOCALAPPDATA%\ClaudeAssistant\state.json`, saved after every reply and when Cura closes). Both can be
+  switched off in Settings. Objects made inside Cura and per-object settings aren't kept.
 
-BOSL2 (optional; v2.0.791 installed 2026-12-13 at the user's request although its README calls it beta) lives in
-`%USERPROFILE%\OneDrive\Documents\OpenSCAD\libraries\BOSL2` (only the top-level .scad files, LICENSE and README from
-the release archive). When it is found, Claude is told to use it (rounding, threads, screws, gears, hinges, snap fits).
-If it is missing, Settings shows an "Install BOSL2" button: it downloads the latest GitHub release and installs the
-same files into OpenSCAD's own user library path (from `openscad --info`).
+## Settings (panel → ⚙ Settings)
 
-Calibration: `calibration_tower` (temperature / flow / speed / fan / pressure-advance tower with labelled bands; the
-band plan is saved as `<design>.calibration.json` and applied by `send_to_printer`, which inserts M104 / M221 / M220 /
-M106 / SET_PRESSURE_ADVANCE at each band and drops Cura's later M104/M109 or M106/M107 for temperature/fan towers).
-Profiles: `list_changes`, `list_profiles`, `save_profile` (Cura's create-from-current), `use_profile` (no dialog;
-unsaved overrides stay). Chat: Effort drop-down (low…max) beside the model; multi-line prompt (Shift+Enter).
-Self-test (Settings): every tool once against a test part and blocker, change-and-undo, slice, optional Haiku round
-trip, clean-up, and a check that the plate and settings match what they were. Logged to cura.log too.
+Stored in cura.cfg under `[claude_assistant]`:
 
-OpenSCAD can be installed from Settings too ("Install OpenSCAD 2021.01", shown when it isn't found): the portable zip
-from files.openscad.org, checked against its published SHA-256 (fixed in `settings.OPENSCAD_PORTABLE`), unpacked into
-`%LOCALAPPDATA%\ClaudeAssistant\openscad` (no installer, no administrator rights) and set as the OpenSCAD location.
+- Model folders searched by `find_models`, and the designs folder for OpenSCAD designs.
+- Web search (Claude Code's WebSearch / WebFetch, on by default), thinking shown or hidden, and whether the chat and
+  plate come back after a restart.
+- **OpenSCAD:** found automatically in Program Files, or set by hand. "Install OpenSCAD 2021.01" (shown when it isn't
+  found) downloads the portable zip from files.openscad.org, checks it against the SHA-256 fixed in
+  `settings.OPENSCAD_PORTABLE`, unpacks it into `%LOCALAPPDATA%\ClaudeAssistant\openscad` (no installer or
+  administrator rights) and uses it.
+- **BOSL2:** when it's in OpenSCAD's user library folder, Claude is told to use it (rounding, threads, screws, gears,
+  hinges, snap fits). "Install BOSL2" downloads the latest GitHub release and installs its top-level .scad files,
+  LICENSE and README into the library path from `openscad --info`. Its authors call it beta.
+- **Self-test:** runs every tool once against a small test part, checking each result, and puts everything back. It
+  also checks change-and-undo, Undo this reply, a Post Processing round trip, anti-warping tabs, slicing, the layer
+  slider and whether Follow print would follow now. A quick Claude round trip (Haiku) is optional. It ends by
+  checking the plate, settings and scripts are as they were. Results are shown and logged to cura.log.
 
-Other plugins: `get_post_processing` / `set_post_processing` drive Cura's bundled Post Processing scripts (Pause at
-Height, Filament Change, Change/Tweak at Z, Time Lapse, ...) through the plugin's own object: scripts are stored in the
-printer's `post_processing_scripts` metadata exactly as the Modify G-Code window stores them, and "Undo this reply"
-puts them back. `send_to_printer` now emits Cura's `OutputDeviceManager.writeStarted` before writing the G-code, as a
-save or a print from Cura does, so Post Processing, Arc Welder and Klipper Settings apply their G-code changes (each
-marks the slice as done, so nothing is applied twice); the Start print card lists what was applied. That signal also
-reaches Cura's anonymous slice statistics, which send only when "Send (anonymous) print information" is on, as for
-any save. `list_plugins` lists the installed plugins with their menu items, the settings they add (read from their
-`*.def.json`, changed with `set_settings`) and whether they hook G-code writing; `open_plugin_window` opens a plugin's
-Extensions-menu item (e.g. HellaFusion); `auto_slicing` reads or switches `general/auto_slice` (what Pause Backend
-toggles). `add_tabs` adds anti-warping tabs: discs (default 10 mm, two layers) attached to a model at the sharp
-corners of its convex footprint, or at given positions; Cura's Remove Mesh Intersection keeps the overlap from
-printing twice.
+## What Claude can do (tools)
 
-Preview: `show_layer` opens the Preview stage (slicing first if needed), waits for the layer view, and sets the layer
-slider to a layer number (as the slider shows it, from 1) or to the layer containing a height (from the slice's own
-layer heights, so adaptive layers and rafts count); `from_layer` sets the slider's bottom. With `look=true` it also
-returns a picture of that view.
+**Printer, plate and models:** `get_printer`, `get_scene`, `find_models` and `open_model` (searches the model folders),
+`transform_object` (rotate / mirror / scale / move in the printer frame, then back onto the plate), `arrange_plate`,
+`clear_plate`, `remove_objects` (Ctrl+Z undoes them), `view_plate` (pictures of Cura's 3D view from the current camera
+or iso / front / top / left / right, shown in the chat and sent to Claude), `check_model` (closed mesh, holes, flipped
+faces, separate parts, wall thickness against the nozzle; scores orientations by the support they need and with
+`orient=true` turns the model to the best one).
 
-Follow print (button under the prompt): keeps Cura's Preview layer slider on the layer the active printer is printing.
-It starts only when the plate matches the print on that printer through Moonraker: the same objects by name (Klipper's
-`exclude_object` list, or the file name when the file has none), each object's footprint within 1.5 mm / 3 % (either
-way round), and the print's height (file metadata) within 0.6 mm / 2 %; otherwise the line beside the button says
-why. The layer is the sliced layer containing the printer's G-code Z (the lower of the last two readings, to skip
-Z-hops), polled every 3 s on a worker thread (`follow.py`). It stops by itself when the print ends, the plate or
-active printer changes, the user moves the slider or leaves Preview, or the printer stops answering.
+**Settings and profiles:** `get_settings`, `search_settings`, `set_settings`, `reset_settings`, `undo_settings_change`
+(user-changes layer only, Cura's limits enforced, no `machine_*`), `list_changes`, `list_profiles`, `save_profile`,
+`use_profile`; per object `set_object_settings`, `clear_object_settings`, and `add_region` (support blocker, support
+enforcer, modifier or cutting box attached to a model).
+
+**Slicing and Preview:** `slice_and_report` (time, filament, cost), `compare_slices` (up to 6 setting variants, then
+restores the settings), `show_layer` (opens Preview and sets the layer slider to a layer number, as the slider counts
+from 1, or to the layer at a height, from the slice's own layer heights; `from_layer` sets the bottom; `look=true`
+returns a picture).
+
+**Designs (OpenSCAD):** `build_design` (Claude writes the script; the plugin renders it with a time limit, loads the
+STL, and renders iso / front / top previews that are shown in the chat and sent back to Claude), `read_design`,
+`list_designs`, `design_controls`. Customizer parameters (`w = 40; // [10:1:100] Width`) become sliders on a card in
+the chat; releasing a slider rebuilds the part without Claude, and Claude is told on the next prompt.
+`calibration_tower` makes a labelled temperature / flow / speed / fan / pressure-advance tower; its band plan is saved
+as `<design>.calibration.json`. `send_to_printer` applies it: it inserts M104 / M221 / M220 / M106 /
+SET_PRESSURE_ADVANCE at each band, and for temperature and fan towers it drops Cura's later M104 / M109 or M106 / M107.
+`add_tabs` adds anti-warping tabs: discs (default 10 mm, two layers) attached to a model at the sharp corners of its
+outer footprint, or at given positions; Cura's Remove Mesh Intersection keeps the overlap from printing twice.
+
+**Printing (Moonraker):** `printer_status` (read-only: state, progress, layer, time left, temperatures),
+`send_to_printer` (slices, writes G-code with Cura's own writer and uploads it to the active printer; starting needs a
+Start print card and is refused while the printer is busy; `start=false` only uploads), `print_control` (pause,
+resume or cancel, each approved), `switch_printer`, `get_machine_gcode` and `change_machine_gcode` (start/end G-code;
+the user approves a diff and the old text is kept in `%LOCALAPPDATA%\ClaudeAssistant\gcode-backups`).
+
+**Other plugins:** `get_post_processing` / `set_post_processing` add, change, remove, reorder or clear Cura's
+Post Processing scripts (Pause at Height, Filament Change, Change / Tweak at Z, Time Lapse, Display Info on LCD, ...)
+for the active printer, stored as the Modify G-Code window stores them. Deprecated stubs such as Display Progress on
+LCD are marked and refused. `send_to_printer` announces its write the way a save or print from Cura does
+(`OutputDeviceManager.writeStarted`), so Post Processing, Arc Welder and Klipper Settings change the uploaded G-code;
+each marks the slice as done, so nothing is applied twice, and the Start print card lists what was applied. That
+signal also reaches Cura's anonymous slice statistics, which are sent only when "Send (anonymous) print information"
+is on, as for any save. `list_plugins` lists the installed plugins with their menu items, the settings they add (read
+from their `*.def.json`; changed with `set_settings`) and whether they change G-code on write. `open_plugin_window`
+opens a plugin's Extensions-menu item (e.g. HellaFusion) for the user. `auto_slicing` reads or switches Cura's
+automatic slicing (the switch Pause Backend toggles).
+
+**Cura itself:** `search_marketplace`, `install_plugin` (downloads and MD5-checks the package, then an Install /
+Decline card with the licence: only the user's click installs it; Cura loads it after a restart), `restart_cura`
+(Restart now / Not now card; Cura closes through its own exit checks when the reply ends, a hidden PowerShell helper
+starts it again with the plate's files, and the conversation resumes).
+
+## Files
+
+- `ClaudeAssistant/`: the plugin. `cura_tools.py` holds the tools, `ClaudeAssistant.py` the panel's logic and
+  Claude Code runs, `ClaudePanel.qml` the panel, `follow.py` Follow print, `selftest.py` the self-test,
+  `mesh_check.py` the model check, `mcp_server.py` the tool server, `settings.py` the settings and installers.
+- `ClaudeAssistant/workspace_CLAUDE.md` is copied to `%LOCALAPPDATA%\ClaudeAssistant\workspace\CLAUDE.md`, the folder
+  Claude Code runs in. It describes this setup's printers; edit it for other printers.
+- `%LOCALAPPDATA%\ClaudeAssistant\` also holds `state.json`, attached pictures (`attachments`), plate pictures
+  (`views`), start/end G-code backups and the portable OpenSCAD.
+
+## Development
+
+- `uv run --python 3.12 --with "PyQt6==6.6.1" --with "PyQt6-Qt6==6.6.1" python tests/check_qml.py` parses the QML
+  with the Qt version Cura 5.11 ships.
+- `uv run --python 3.12 python tests/test_mcp_with_claude.py` checks the tool server against the real Claude Code
+  CLI with a fake tool.
+- Inside Cura, the self-test (Settings) exercises the real tools.
