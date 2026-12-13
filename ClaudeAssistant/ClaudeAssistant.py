@@ -21,6 +21,7 @@ from UM.PluginRegistry import PluginRegistry
 from cura.CuraApplication import CuraApplication
 
 from . import cura_tools
+from . import follow
 from . import settings as plugin_settings
 from .mcp_server import McpServer
 
@@ -163,6 +164,10 @@ class ClaudeAssistant(QObject, Extension):
         self._selftest_running = False
         self._selftest_lines = []
         self._selfTestLine.connect(self._onSelfTestLine)
+        self._following = False
+        self._follow_status = ""
+        self._follower = follow.Follower(lambda on, text: self._followStatus.emit(on, text))
+        self._followStatus.connect(self._onFollowStatus)
         self._bosl2Progress.connect(self._setBosl2Progress)
         self._active_model = ""
         self._busy = False
@@ -499,6 +504,32 @@ class ClaudeAssistant(QObject, Extension):
                 self._selftest_lines = []
             self._selftest_lines.append(line)
         self.selfTestChanged.emit()
+
+    # ---- follow print progress ------------------------------------------------------------------------------------
+    followChanged = pyqtSignal()
+    _followStatus = pyqtSignal(bool, str)
+
+    @pyqtProperty(bool, notify=followChanged)
+    def following(self) -> bool:
+        return self._following
+
+    @pyqtProperty(str, notify=followChanged)
+    def followStatus(self) -> str:
+        return self._follow_status
+
+    @pyqtSlot()
+    def toggleFollow(self) -> None:
+        if self._follower.running:
+            self._follower.stop()
+        else:
+            self._follower.start()
+
+    @pyqtSlot(bool, str)
+    def _onFollowStatus(self, on: bool, text: str) -> None:
+        self._following, self._follow_status = on, text
+        if not on and text:
+            Logger.log("i", "Claude Assistant follow print: " + text)
+        self.followChanged.emit()
 
     _openscadProgress = pyqtSignal(str)
 

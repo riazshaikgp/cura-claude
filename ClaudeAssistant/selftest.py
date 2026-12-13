@@ -11,6 +11,7 @@ import time
 from typing import Callable, List, Optional
 
 from . import cura_tools as t
+from . import follow
 from . import settings as plugin_settings
 
 TEST_NAME = "claude_selftest"
@@ -88,6 +89,7 @@ def run(report: Callable[[str], None], claude_exe: Optional[str] = None, mcp_url
         step("Installed plugins", lambda: ", ".join(p["name"] for p in t.list_plugins({})["plugins"]) or "none")
         step("Post Processing script: add, change, remove", _post_processing_round_trip)
         step("Automatic slicing", lambda: "on" if t.auto_slicing({})["auto_slicing"] else "off")
+        step("Follow print: plate against the active printer's print", _follow_check, warn_only=True)
         sliced = step("Slice", _slice, warn_only=True)
         if sliced:
             step("Layer slider", _layer_slider)
@@ -145,6 +147,19 @@ def _layer_slider() -> str:
         t.on_main(lambda: t._app().getController().setActiveStage("PrepareStage"))
     return (f"layer 3 at {r['layer_top_z_mm']} mm, 2 mm is layer {by_height['layer']}, "
             f"top layer {top['layer']} of {top['total_layers']}")
+
+
+def _follow_check() -> str:
+    """Read-only: would "Follow print" follow now? The self-test part is left out of the plate."""
+    printer, cfg = t._pick_printer("")
+    st = t._moonraker_get(cfg["url"] + follow.QUERY, cfg["api_key"])["result"]["status"]
+    state = st.get("print_stats", {}).get("state")
+    if state not in ("printing", "paused"):
+        return f"{printer} isn't printing ({state}); nothing to follow"
+    models = [m for m in t.on_main(follow._plate_models) if not m["name"].startswith(TEST_NAME)]
+    ok, why = follow.match(models, (st.get("exclude_object") or {}).get("objects") or [],
+                           st["print_stats"].get("filename") or "", None)
+    return ("would follow: " if ok else "wouldn't follow: ") + why
 
 
 def _tabs(part: str) -> str:

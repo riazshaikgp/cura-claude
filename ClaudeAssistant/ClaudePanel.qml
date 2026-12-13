@@ -933,6 +933,33 @@ Rectangle
 
             RowLayout
             {
+                // Follow print progress: the Preview slider tracks the active printer's current layer
+                Layout.fillWidth: true
+                spacing: UM.Theme.getSize("narrow_margin").width
+                Cura.SecondaryButton
+                {
+                    text: manager.following ? "Stop following" : "Follow print"
+                    onClicked: manager.toggleFollow()
+                }
+                UM.Label
+                {
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    color: UM.Theme.getColor("text_inactive")
+                    font: UM.Theme.getFont("small")
+                    text: manager.followStatus.length > 0 ? manager.followStatus
+                          : "Show the printer's current layer in Preview"
+                    MouseArea { id: followHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+                    UM.ToolTip
+                    {
+                        visible: followHover.containsMouse && parent.truncated
+                        text: parent.text
+                    }
+                }
+            }
+
+            RowLayout
+            {
                 Layout.fillWidth: true
                 spacing: UM.Theme.getSize("narrow_margin").width
                 UM.Label { text: "Model"; color: UM.Theme.getColor("text_inactive") }

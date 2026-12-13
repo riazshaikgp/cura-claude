@@ -89,3 +89,11 @@ Preview: `show_layer` opens the Preview stage (slicing first if needed), waits f
 slider to a layer number (as the slider shows it, from 1) or to the layer containing a height (from the slice's own
 layer heights, so adaptive layers and rafts count); `from_layer` sets the slider's bottom. With `look=true` it also
 returns a picture of that view.
+
+Follow print (button under the prompt): keeps Cura's Preview layer slider on the layer the active printer is printing.
+It starts only when the plate matches the print on that printer through Moonraker: the same objects by name (Klipper's
+`exclude_object` list, or the file name when the file has none), each object's footprint within 1.5 mm / 3 % (either
+way round), and the print's height (file metadata) within 0.6 mm / 2 %; otherwise the line beside the button says
+why. The layer is the sliced layer containing the printer's G-code Z (the lower of the last two readings, to skip
+Z-hops), polled every 3 s on a worker thread (`follow.py`). It stops by itself when the print ends, the plate or
+active printer changes, the user moves the slider or leaves Preview, or the printer stops answering.
