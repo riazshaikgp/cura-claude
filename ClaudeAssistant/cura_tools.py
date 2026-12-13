@@ -427,6 +427,83 @@ def view_plate(args: Dict[str, Any]) -> Dict[str, Any]:
             "plate": get_scene({}), "_images": paths}
 
 
+# ---- Preview: the layer slider --------------------------------------------------------------------------------------
+# Cura's layer view (SimulationView) counts layers from 0; its slider shows them from 1, and so do these tools.
+
+def _layer_heights() -> List[float]:
+    """Main thread: the top Z (mm) of each sliced layer in slider order, from the scene's layer data."""
+    gs = _stacks()[0]
+    heights: Dict[int, float] = {}
+    for node in DepthFirstIterator(_app().getController().getScene().getRoot()):
+        data = node.callDecoration("getLayerData")
+        if not data:
+            continue
+        for layer_id, layer in data.getLayers().items():
+            if len(layer.polygons) and layer_id not in heights:
+                heights[layer_id] = float(layer.height)
+    values = [heights[k] for k in sorted(heights)]
+    if values and max(values) > float(gs.getProperty("machine_height", "value") or 500) * 1.5:
+        values = [v / 1000 for v in values]  # the engine reports microns
+    return [round(v, 3) for v in values]
+
+
+def show_layer(args: Dict[str, Any]) -> Dict[str, Any]:
+    if args.get("layer") is None and args.get("height_mm") is None:
+        raise ValueError("give layer (as numbered on Cura's slider, from 1) or height_mm")
+    if not on_main(_objects):
+        raise RuntimeError("there is nothing on the build plate")
+    if on_main(lambda: getattr(_app().getBackend(), "_backend_state", None)) != BackendState.Done:
+        slice_and_report({})
+
+    def open_preview():
+        controller = _app().getController()
+        if controller.getActiveStage() is None or controller.getActiveStage().getPluginId() != "PreviewStage":
+            controller.setActiveStage("PreviewStage")
+        view = controller.getActiveView()
+        if view is None or view.getPluginId() != "SimulationView":
+            controller.setActiveView("SimulationView")
+        return controller.getView("SimulationView")
+    view = on_main(open_preview)
+    deadline = time.time() + 90  # the layer data is built after Preview opens
+    while True:
+        heights = on_main(_layer_heights)
+        if heights and on_main(lambda: view.getMaxLayers()) >= len(heights) - 1 and not on_main(view.isBusy):
+            break
+        if time.time() > deadline:
+            raise TimeoutError("Cura didn't finish preparing the layer view in time")
+        time.sleep(0.5)
+    total = len(heights)
+
+    if args.get("height_mm") is not None:
+        z = float(args["height_mm"])
+        if z <= 0 or z > heights[-1] + 1e-6:
+            raise ValueError(f"height_mm is above the print: its top layer ends at {heights[-1]} mm")
+        layer = next(i for i, h in enumerate(heights, start=1) if h >= z - 1e-6)
+    else:
+        layer = int(args["layer"])
+    if not 1 <= layer <= total:
+        raise ValueError(f"layer is 1-{total} for this slice")
+    low = int(args.get("from_layer") or 1)
+    if not 1 <= low <= layer:
+        raise ValueError(f"from_layer is 1-{layer}")
+
+    def move():
+        view.setMinimumLayer(0)  # widen first: setLayer never goes below the range's bottom
+        view.setLayer(layer - 1)
+        view.setMinimumLayer(low - 1)
+        return view.getCurrentLayer() + 1, view.getMinimumLayer() + 1
+    shown, shown_low = on_main(move)
+    result = {"layer": shown, "from_layer": shown_low, "total_layers": total,
+              "layer_top_z_mm": heights[shown - 1],
+              "layer_thickness_mm": round(heights[shown - 1] - (heights[shown - 2] if shown > 1 else 0), 3),
+              "note": "Cura is in Preview with the slider set; layers are numbered as on the slider (from 1)"}
+    if args.get("look"):
+        time.sleep(0.6)  # let Cura draw the new range
+        pictures = view_plate({"views": args.get("views") or ["current"], "quiet": args.get("quiet", False)})
+        result["_images"] = pictures["_images"]
+    return result
+
+
 # ---- snapshots for "Undo this reply" --------------------------------------------------------------------------------
 # Main thread only (called directly by the plugin, never through on_main). A snapshot keeps the scene nodes themselves:
 # Cura keeps removed nodes alive, so a removed object can be put back exactly.
@@ -2746,6 +2823,18 @@ TOOLS = [
       "inputSchema": {"type": "object", "properties": {
           "printer": {"type": "string", "description": "Part of the printer's Cura name or host name; empty = all"}},
           "additionalProperties": False}}, printer_status),
+    ({"name": "show_layer",
+      "description": "Open Cura's Preview and move the layer slider to a layer (numbered from 1, as on the slider) "
+                     "or to the layer at a height in mm; slices first if needed. from_layer sets the slider's bottom "
+                     "to show a band of layers. Returns the layer's top Z and thickness and the layer count. With "
+                     "look=true also returns a picture of the view (current camera, or views) so you can see it.",
+      "inputSchema": {"type": "object", "properties": {
+          "layer": {"type": "integer"}, "height_mm": {"type": "number"},
+          "from_layer": {"type": "integer", "description": "Bottom of the shown range (default 1)"},
+          "look": {"type": "boolean"},
+          "views": {"type": "array", "items": {"type": "string",
+                                               "enum": ["current", "iso", "front", "top", "left", "right"]}}},
+          "additionalProperties": False}}, show_layer),
     ({"name": "get_post_processing",
       "description": "Cura's Post Processing scripts (Extensions > Post Processing > Modify G-Code) for the active "
                      "printer: the active scripts in run order with their settings, and every script available "

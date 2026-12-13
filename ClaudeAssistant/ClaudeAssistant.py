@@ -71,6 +71,9 @@ SYSTEM_PROMPT = """You are working inside UltiMaker Cura for the user, through t
 - view_plate shows you the plate as the user sees it in Cura (current camera or iso/front/top/left/right). Use it
   after loading, rotating or arranging to check the result, and when the user asks what something looks like.
   In the Preview stage after slicing it shows the sliced layers instead.
+- show_layer opens Preview and moves the layer slider to a layer number (as on the slider, from 1) or a height in
+  mm; from_layer shows a band. Use it when the user asks to see a layer, and with look=true to check one yourself
+  (where a pause or Change at Z lands, an overhang, a thin wall, the first layer).
 - Printing: send_to_printer slices the plate on the active printer and, after the user approves a card, uploads
   and starts it (start=false only uploads). print_control pauses, resumes or cancels, also after approval.
   switch_printer changes the active printer (the S1 Pro has a 0.4 mm nozzle, the Max 0.8 mm: suggest the Max for
@@ -979,6 +982,9 @@ class ClaudeAssistant(QObject, Extension):
         if name == "set_post_processing":
             what = args.get("script") or (f"script {args['index']}" if args.get("index") is not None else "")
             return f"Post processing: {args.get('action', '')} {what}".rstrip()
+        if name == "show_layer":
+            target = f"layer {args['layer']}" if args.get("layer") is not None else f"{args.get('height_mm')} mm"
+            return f"Showing {target} in Preview"
         if name == "add_tabs":
             return f"Adding anti-warping tabs to {args.get('name', '')}"
         if name == "open_plugin_window":

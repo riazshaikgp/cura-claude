@@ -88,7 +88,9 @@ def run(report: Callable[[str], None], claude_exe: Optional[str] = None, mcp_url
         step("Installed plugins", lambda: ", ".join(p["name"] for p in t.list_plugins({})["plugins"]) or "none")
         step("Post Processing script: add, change, remove", _post_processing_round_trip)
         step("Automatic slicing", lambda: "on" if t.auto_slicing({})["auto_slicing"] else "off")
-        step("Slice", _slice, warn_only=True)
+        sliced = step("Slice", _slice, warn_only=True)
+        if sliced:
+            step("Layer slider", _layer_slider)
         if claude_exe and mcp_url:
             step("Claude round trip (Haiku)", lambda: _claude_round_trip(claude_exe, mcp_url, mcp_token, workdir),
                  warn_only=True)
@@ -127,6 +129,22 @@ def _slice() -> str:
     if not r["print_time_s"]:
         raise RuntimeError("the slice reported 0 s: it returned before Cura finished slicing")
     return f"{r['print_time']}, {r['material_weight_g']} g"
+
+
+def _layer_slider() -> str:
+    """Move the Preview slider to layer 3, then to the layer at 2 mm, then back to the top, and Cura back to Prepare."""
+    try:
+        r = t.show_layer({"layer": 3})
+        if r["layer"] != 3:
+            raise RuntimeError(f"the slider is at layer {r['layer']}, not 3")
+        by_height = t.show_layer({"height_mm": 2.0})
+        if not by_height["layer_top_z_mm"] >= 2.0 > by_height["layer_top_z_mm"] - by_height["layer_thickness_mm"] - 1e-6:
+            raise RuntimeError(f"layer {by_height['layer']} ({by_height['layer_top_z_mm']} mm) doesn't contain 2 mm")
+        top = t.show_layer({"layer": r["total_layers"]})
+    finally:
+        t.on_main(lambda: t._app().getController().setActiveStage("PrepareStage"))
+    return (f"layer 3 at {r['layer_top_z_mm']} mm, 2 mm is layer {by_height['layer']}, "
+            f"top layer {top['layer']} of {top['total_layers']}")
 
 
 def _tabs(part: str) -> str:

@@ -84,3 +84,8 @@ Extensions-menu item (e.g. HellaFusion); `auto_slicing` reads or switches `gener
 toggles). `add_tabs` adds anti-warping tabs: discs (default 10 mm, two layers) attached to a model at the sharp
 corners of its convex footprint, or at given positions; Cura's Remove Mesh Intersection keeps the overlap from
 printing twice.
+
+Preview: `show_layer` opens the Preview stage (slicing first if needed), waits for the layer view, and sets the layer
+slider to a layer number (as the slider shows it, from 1) or to the layer containing a height (from the slice's own
+layer heights, so adaptive layers and rafts count); `from_layer` sets the slider's bottom. With `look=true` it also
+returns a picture of that view.
