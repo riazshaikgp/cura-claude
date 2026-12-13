@@ -455,7 +455,7 @@ Rectangle
                         readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap
                         font: UM.Theme.getFont("default_bold"); color: UM.Theme.getColor("text")
                         selectionColor: UM.Theme.getColor("text_selection")
-                        text: msg.body
+                        text: (msg ? msg.body : "")
                     }
                 }
             }
@@ -470,7 +470,7 @@ Rectangle
                     textFormat: TextEdit.MarkdownText
                     font: UM.Theme.getFont("default"); color: UM.Theme.getColor("text")
                     selectionColor: UM.Theme.getColor("text_selection")
-                    text: msg.body.length > 0 ? msg.body : "…"
+                    text: (msg ? msg.body : "").length > 0 ? (msg ? msg.body : "") : "…"
                     onLinkActivated: function(link) { Qt.openUrlExternally(link) }
                 }
             }
@@ -482,8 +482,8 @@ Rectangle
                 {
                     width: parent ? parent.width : 0
                     spacing: UM.Theme.getSize("narrow_margin").height
-                    property bool streaming: msg.extra === "streaming"
-                    property bool open: msg.expanded || streaming
+                    property bool streaming: (msg ? msg.extra : "") === "streaming"
+                    property bool open: (msg ? msg.expanded : false) || streaming
                     UM.Label
                     {
                         width: parent.width
@@ -491,23 +491,23 @@ Rectangle
                         color: UM.Theme.getColor("text_inactive")
                         font: UM.Theme.getFont("default_italic")
                         text: (open ? "▾ " : "▸ ") + (streaming ? "Thinking…" : "Thought")
-                              + (!open && msg.body.length > 0 ? ": " + msg.body.split("\n")[0] : "")
+                              + (!open && (msg ? msg.body : "").length > 0 ? ": " + (msg ? msg.body : "").split("\n")[0] : "")
                         MouseArea
                         {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: chatModel.setProperty(row, "expanded", !msg.expanded)
+                            onClicked: chatModel.setProperty(row, "expanded", !(msg ? msg.expanded : false))
                         }
                     }
                     TextEdit
                     {
-                        visible: open && msg.body.length > 0
+                        visible: open && (msg ? msg.body : "").length > 0
                         width: parent.width
                         leftPadding: UM.Theme.getSize("default_margin").width
                         readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap
                         font: UM.Theme.getFont("default_italic"); color: UM.Theme.getColor("text_inactive")
                         selectionColor: UM.Theme.getColor("text_selection")
-                        text: msg.body
+                        text: (msg ? msg.body : "")
                     }
                 }
             }
@@ -519,9 +519,9 @@ Rectangle
                 {
                     width: parent ? parent.width : 0
                     elide: Text.ElideRight
-                    color: msg.extra === "error" ? UM.Theme.getColor("error") : UM.Theme.getColor("text_inactive")
-                    text: (msg.extra === "running" ? "⋯ " : msg.extra === "error" ? "✗ " : "✓ ") + msg.body
-                    UM.ToolTip { visible: toolHover.containsMouse; text: msg.body }
+                    color: (msg ? msg.extra : "") === "error" ? UM.Theme.getColor("error") : UM.Theme.getColor("text_inactive")
+                    text: ((msg ? msg.extra : "") === "running" ? "⋯ " : (msg ? msg.extra : "") === "error" ? "✗ " : "✓ ") + (msg ? msg.body : "")
+                    UM.ToolTip { visible: toolHover.containsMouse; text: (msg ? msg.body : "") }
                     MouseArea { id: toolHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
                 }
             }
@@ -540,12 +540,12 @@ Rectangle
                         fillMode: Image.PreserveAspectFit
                         asynchronous: true
                         cache: false
-                        source: msg.extra
+                        source: (msg ? msg.extra : "")
                         MouseArea
                         {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: manager.openUrl(msg.extra)
+                            onClicked: manager.openUrl((msg ? msg.extra : ""))
                         }
                     }
                     UM.Label
@@ -553,7 +553,7 @@ Rectangle
                         width: parent.width
                         elide: Text.ElideRight
                         color: UM.Theme.getColor("text_inactive")
-                        text: msg.body + "  (click to open)"
+                        text: (msg ? msg.body : "") + "  (click to open)"
                     }
                 }
             }
@@ -563,13 +563,13 @@ Rectangle
                 id: approvalMsg
                 Rectangle
                 {
-                    property var info: JSON.parse(msg.body)
+                    property var info: JSON.parse((msg && (msg ? msg.body : "")) || "{}")
                     width: parent ? parent.width : 0
                     height: approvalColumn.implicitHeight + 2 * UM.Theme.getSize("default_margin").height
                     radius: UM.Theme.getSize("default_radius").width
                     color: UM.Theme.getColor("main_background")
                     border.width: 2 * UM.Theme.getSize("default_lining").width
-                    border.color: msg.extra === "pending" ? UM.Theme.getColor("primary") : UM.Theme.getColor("lining")
+                    border.color: (msg ? msg.extra : "") === "pending" ? UM.Theme.getColor("primary") : UM.Theme.getColor("lining")
 
                     Column
                     {
@@ -625,22 +625,22 @@ Rectangle
                         }
                         Row
                         {
-                            visible: msg.extra === "pending"
+                            visible: (msg ? msg.extra : "") === "pending"
                             spacing: UM.Theme.getSize("default_margin").width
                             Cura.PrimaryButton { text: info.accept || "Approve"; onClicked: manager.answerApproval(row, true) }
                             Cura.SecondaryButton { text: info.decline || "Decline"; onClicked: manager.answerApproval(row, false) }
                         }
                         UM.Label
                         {
-                            visible: msg.extra !== "pending"
+                            visible: (msg ? msg.extra : "") !== "pending"
                             width: parent.width; wrapMode: Text.WordWrap
                             color: UM.Theme.getColor("text_inactive")
-                            text: msg.extra === "approved" ? (info.approved || "Approved.")
-                                : msg.extra === "declined" ? (info.declined || "Declined.") : "No answer in time."
+                            text: (msg ? msg.extra : "") === "approved" ? (info.approved || "Approved.")
+                                : (msg ? msg.extra : "") === "declined" ? (info.declined || "Declined.") : "No answer in time."
                         }
                         Cura.SecondaryButton
                         {
-                            visible: info.after_approve === "restart" && msg.extra === "approved"
+                            visible: info.after_approve === "restart" && (msg ? msg.extra : "") === "approved"
                             text: "Restart Cura now"
                             onClicked: { manager.restartCura(); enabled = false }
                         }
@@ -654,7 +654,7 @@ Rectangle
                 Column
                 {
                     id: designColumn
-                    property var info: JSON.parse(msg.extra)
+                    property var info: JSON.parse((msg && (msg ? msg.extra : "")) || "{}")
                     property bool building: info.state === "building"
                     width: parent ? parent.width : 0
                     spacing: UM.Theme.getSize("narrow_margin").height
@@ -686,12 +686,12 @@ Rectangle
                         color: info.state === "error" ? UM.Theme.getColor("error") : UM.Theme.getColor("text_inactive")
                         text: designColumn.building ? "Rebuilding " + info.name + "…"
                               : info.state === "error" ? "Rebuild failed: " + (info.note || "")
-                              : msg.body + (info.note ? " · " + info.note : "")
+                              : (msg ? msg.body : "") + (info.note ? " · " + info.note : "")
                     }
                     Repeater
                     {
                         id: sliders
-                        model: info.params
+                        model: info.params || []
                         RowLayout
                         {
                             property string paramName: modelData.name
@@ -725,7 +725,7 @@ Rectangle
                     }
                     UM.Label
                     {
-                        visible: info.params.length > 0
+                        visible: (info.params || []).length > 0
                         width: parent.width; wrapMode: Text.WordWrap
                         font: UM.Theme.getFont("small"); color: UM.Theme.getColor("text_inactive")
                         text: manager.busy ? "Sliders work when Claude isn't busy." : "Drag a slider and let go to rebuild (no Claude needed)."
@@ -740,9 +740,9 @@ Rectangle
                 {
                     width: parent ? parent.width : 0
                     wrapMode: Text.WordWrap
-                    color: msg.kind === "error" ? UM.Theme.getColor("error") : UM.Theme.getColor("text_inactive")
+                    color: (msg ? msg.kind : "") === "error" ? UM.Theme.getColor("error") : UM.Theme.getColor("text_inactive")
                     font: UM.Theme.getFont("small")
-                    text: msg.body
+                    text: (msg ? msg.body : "")
                 }
             }
 

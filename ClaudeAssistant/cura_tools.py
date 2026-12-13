@@ -966,11 +966,35 @@ _PARAM_RE = re.compile(r"^([A-Za-z_]\w*)\s*=\s*(-?\d+(?:\.\d+)?)\s*;\s*//\s*\[\s
                        r"\s*(-?\d+(?:\.\d+)?)\s*(?::\s*(-?\d+(?:\.\d+)?))?\s*\]\s*(.*)$")
 
 
+# Plain top-level numbers ("width = 40;  // comment") also get sliders, with a range guessed from the value.
+_PLAIN_RE = re.compile(r"^([A-Za-z_]\w*)\s*=\s*(-?\d+(?:\.\d+)?)\s*;\s*(?://\s*(.*))?$")
+
+
+def _guess_range(value: float):
+    decimals = not float(value).is_integer()
+    step = 0.1 if decimals or abs(value) < 5 else 1.0
+    if value > 0:
+        lo, hi = max(step, value * 0.25), max(value * 3, value + 10)
+    elif value < 0:
+        lo, hi = min(value * 3, value - 10), 0.0
+    else:
+        lo, hi = -10.0, 10.0
+    snap = lambda x: round(round(x / step) * step, 4)
+    return snap(lo), snap(hi), step
+
+
 def design_params(source: str) -> List[Dict[str, Any]]:
     params, previous = [], ""
     for line in source.splitlines():
         m = _PARAM_RE.match(line)
-        if m:
+        plain = None if m else _PLAIN_RE.match(line)
+        if plain:
+            name, value, comment = plain.group(1), float(plain.group(2)), (plain.group(3) or "").strip()
+            lo, hi, step = _guess_range(value)
+            label = comment or previous or name.replace("_", " ")
+            params.append({"name": name, "value": value, "min": min(lo, value), "max": max(hi, value),
+                           "step": step, "label": label[:60]})
+        elif m:
             name, value, a, b, c, label = m.groups()
             lo, step, hi = (float(a), float(b), float(c)) if c is not None else (float(a), None, float(b))
             if step is None:
@@ -985,7 +1009,7 @@ def design_params(source: str) -> List[Dict[str, Any]]:
 def set_design_params(source: str, values: Dict[str, float]) -> str:
     out = []
     for line in source.splitlines(keepends=True):
-        m = _PARAM_RE.match(line.rstrip("\r\n"))
+        m = _PARAM_RE.match(line.rstrip("\r\n")) or _PLAIN_RE.match(line.rstrip("\r\n"))
         if m and m.group(1) in values:
             v = values[m.group(1)]
             text = str(int(v)) if float(v).is_integer() else f"{v:.4g}"
@@ -1076,7 +1100,9 @@ def build_design(args: Dict[str, Any]) -> Dict[str, Any]:
             show_image(previews[0], f"{name} (build {build_s} s)")
     return {"design": name, "scad": scad, "stl": stl, "build_seconds": build_s,
             "replaced_previous": old_pos is not None, "openscad_messages": messages[-30:],
-            "parameters": [p["name"] for p in params] or "none in Customizer format, so no sliders",
+            "parameters": [p["name"] for p in params] or
+                          "none found, so the user gets no sliders: put the main sizes at the top as "
+                          "`name = value; // [min:step:max] Label`",
             "preview_path": previews[0] if previews else None,
             "previews": "attached: " + ", ".join(v for v, _, _ in PREVIEW_VIEWS[:len(previews)]) +
                         " (iso perspective, front and top orthographic). Check them against what was asked.",
@@ -1092,6 +1118,26 @@ def read_design(args: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError(f"no design '{name}'. Saved designs: {', '.join(have) or 'none'}")
     with open(scad, encoding="utf-8") as f:
         return {"design": name, "scad_path": scad, "scad": f.read()}
+
+
+def design_controls(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Show a saved design's slider card in the chat (no rebuild; loads it onto the plate if it isn't there)."""
+    name = _design_name(args.get("name"))
+    src = read_design({"name": name})["scad"]
+    params = design_params(src)
+    if not params:
+        raise ValueError("this design has no numeric sizes at the top to make sliders from")
+    folder = plugin_settings.designs_folder()
+    stl = os.path.join(folder, name + ".stl")
+    preview = os.path.join(folder, "previews", f"{name}_iso.png")
+    exe = plugin_settings.openscad_path()
+    if not os.path.isfile(stl) or not os.path.isfile(preview):
+        return build_design({"name": name, "scad": src})  # builds, previews and shows the card itself
+    if not on_main(lambda: _nodes_named(name + ".stl")):
+        open_model({"path": stl})
+    if show_design:
+        show_design(name, params, preview, name)
+    return {"design": name, "sliders": [p["name"] for p in params], "shown": True, "openscad": bool(exe)}
 
 
 def list_designs(_args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1726,7 +1772,8 @@ TOOLS = [
       "description": "Design a part: save OpenSCAD source as <name>.scad in the designs folder, render it to "
                      "<name>.stl with OpenSCAD 2021.01 and load it onto Cura's plate. Building the same name again "
                      "replaces the previous build on the plate in the same place. Units are mm; the part's bottom "
-                     "should sit on z=0. Returns OpenSCAD's ERROR/WARNING/ECHO lines, the build time and the plate.",
+                     "should sit on z=0. Put the main sizes at the top, one per line, as OpenSCAD Customizer "
+                     "parameters `name = value; // [min:step:max] Label`: the user gets a slider for each. Returns OpenSCAD's ERROR/WARNING/ECHO lines, the build time and the plate.",
       "inputSchema": {"type": "object", "properties": {
           "name": {"type": "string", "description": "Short file-safe name, e.g. 'pipe_bracket_25mm'"},
           "scad": {"type": "string", "description": "Complete OpenSCAD source"},
@@ -1737,6 +1784,11 @@ TOOLS = [
       "description": "The saved OpenSCAD source of a design, to change it (then build_design with the same name).",
       "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}},
                       "required": ["name"], "additionalProperties": False}}, read_design),
+    ({"name": "design_controls",
+      "description": "Show a saved design's card with sliders for its sizes in the chat (and put it on the plate if "
+                     "it isn't there). Use when the user wants to adjust an existing design.",
+      "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}},
+                      "required": ["name"], "additionalProperties": False}}, design_controls),
     ({"name": "list_designs",
       "description": "Designs saved in the designs folder, newest first.",
       "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}, list_designs),
