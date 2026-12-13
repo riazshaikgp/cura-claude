@@ -64,6 +64,13 @@ to the left or right edge and can be resized.
   (Klipper: the G-code Z, the lower of the last two readings so a Z-hop doesn't count; OctoPrint: the height of the
   layer at its position in the file) and shows the sliced layer at that height; it slices and opens Preview first if needed. It stops by itself, saying why, when the print ends, the
   plate or active printer changes, you move the slider or leave Preview, or the printer stops answering for 15 s.
+- **Other AI apps (MCP):** off by default. When turned on in Settings, the same Cura tools are offered as an MCP
+  server to other AI apps on this computer: Claude Desktop, Cursor, VS Code, or Claude Code in a terminal. It listens
+  on 127.0.0.1 only, on a fixed port (41741 by default, below the port ranges Windows reserves for Hyper-V and WSL),
+  and needs a saved token; requests whose Host isn't this computer are refused. Settings has Copy setup for each app
+  (Claude Desktop goes through `npx mcp-remote`, which needs Node.js) and New token. Every call from another app
+  shows in the chat as "Outside app: …"; approval cards still wait for your click in Cura; Undo this reply doesn't
+  cover them. The app gets the same guidance as the panel's Claude, including Notes for Claude, as MCP instructions.
 - **Approval cards:** anything that starts a print, pauses / resumes / cancels one, changes start/end G-code,
   installs a plugin or restarts Cura waits for the user's click on a card in the chat.
 - **Across Cura restarts** the conversation and the plate (each object's file, position, orientation, scale) come
@@ -154,8 +161,9 @@ PowerShell helper starts it again with the plate's files, and the conversation r
 
 - `AIPrintAssistant/`: the plugin. `cura_tools.py` holds the tools, `AIPrintAssistant.py` the panel's logic and
   Claude Code runs, `AssistantPanel.qml` the panel, `printers.py` the Moonraker and OctoPrint connections,
-  `follow.py` Follow print, `claude_check.py` the first-run check, `compat.py` the compatibility checks, `selftest.py` the self-test,
-  `mesh_check.py` the model check, `mcp_server.py` the tool server, `settings.py` the settings and installers.
+  `follow.py` Follow print, `claude_check.py` the first-run check, `mcp_server.py` the tool server, `mcp_setup.py`
+  the setup for other AI apps, `compat.py` the compatibility checks, `selftest.py` the self-test, `mesh_check.py` the
+  model check, `settings.py` the settings and installers.
 - The plugin's data folder is `%LOCALAPPDATA%\AIPrintAssistant` on Windows, `~/Library/Application
   Support/AIPrintAssistant` on macOS and `~/.local/share/AIPrintAssistant` on Linux. It holds `state.json`, attached
   pictures (`attachments`), plate pictures (`views`), start/end G-code backups (`gcode-backups`), the portable

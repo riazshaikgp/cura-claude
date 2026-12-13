@@ -337,3 +337,65 @@ def test_build_leak_patterns():
     assert hits("host 192.168.1.22") == ["an IP address"]
     assert hits(r"C:\Users\someone\x") == ["a Windows user-folder path"]
     assert hits("tool server on 127.0.0.1:5000") == []
+
+
+# ---- MCP server (for other AI apps and the panel's own runs) --------------------------------------------------------
+
+def _post(port, body, token, host=None):
+    import http.client
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
+    if host:
+        headers["Host"] = host
+    conn.request("POST", "/mcp", json.dumps(body), headers)
+    resp = conn.getresponse()
+    data = resp.read()
+    conn.close()
+    return resp.status, (json.loads(data) if data else None)
+
+
+def test_mcp_server():
+    mcp_server = importlib.import_module("AIPrintAssistant.mcp_server")
+    calls = []
+
+    def call(name, args):
+        if name == "boom":
+            raise ValueError("it broke")
+        return {"echo": args}
+    tools = [{"name": "echo", "description": "x", "inputSchema": {"type": "object"}}]
+    server = mcp_server.McpServer(tools, call, lambda m: None, token="secret-token-123456789",
+                                  instructions=lambda: "Use these tools in Cura.",
+                                  on_call=lambda n, a: (calls.append([n, None]), lambda ok: calls[-1].__setitem__(1, ok))[1],
+                                  version="9.9")
+    server.start()
+    try:
+        port, token = server.port, server.token
+        status, r = _post(port, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}, token)
+        assert status == 200 and r["result"]["instructions"] == "Use these tools in Cura."
+        assert r["result"]["serverInfo"] == {"name": "cura", "version": "9.9"}
+        status, r = _post(port, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, token)
+        assert [t["name"] for t in r["result"]["tools"]] == ["echo"]
+        status, r = _post(port, {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "echo", "arguments": {"a": 1}}}, token)
+        assert not r["result"]["isError"] and json.loads(r["result"]["content"][0]["text"]) == {"echo": {"a": 1}}
+        status, r = _post(port, {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "boom"}}, token)
+        assert r["result"]["isError"] and "it broke" in r["result"]["content"][0]["text"]
+        assert calls == [["echo", True], ["boom", False]]
+        assert _post(port, {"jsonrpc": "2.0", "id": 5, "method": "ping"}, "wrong-token")[0] == 401
+        assert _post(port, {"jsonrpc": "2.0", "id": 6, "method": "ping"}, token, host="evil.example:%d" % port)[0] == 401
+        assert _post(port, {"jsonrpc": "2.0", "id": 7, "method": "ping"}, token, host="localhost:%d" % port)[0] == 200
+        with pytest.raises(OSError):  # the port is taken
+            mcp_server.McpServer(tools, call, lambda m: None, port=port)
+    finally:
+        server.stop()
+
+
+def test_mcp_setup_snippets():
+    mcp_setup = importlib.import_module("AIPrintAssistant.mcp_setup")
+    s = mcp_setup.snippets("http://127.0.0.1:41741/mcp", "TOKEN")
+    assert set(s) == set(mcp_setup.APPS) == set(mcp_setup.WHERE)
+    assert s["claude_code"] == 'claude mcp add --transport http cura http://127.0.0.1:41741/mcp --header "Authorization: Bearer TOKEN"'
+    desktop = json.loads(s["claude_desktop"])["mcpServers"]["cura"]
+    assert desktop["command"] == "npx" and desktop["env"] == {"CURA_AUTH": "Bearer TOKEN"}
+    assert json.loads(s["cursor"])["mcpServers"]["cura"]["headers"] == {"Authorization": "Bearer TOKEN"}
+    assert json.loads(s["vscode"])["servers"]["cura"]["type"] == "http"
+

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.0
+
+- Other AI apps (Settings, off by default): the same Cura tools as an MCP server for Claude Desktop, Cursor,
+  VS Code or Claude Code in a terminal, on 127.0.0.1 with a fixed port (41741 by default) and a saved token.
+  Copy setup gives each app's configuration ready to paste; New token replaces the token. Every tool call from
+  another app shows in the chat, and printing, G-code changes and plugin installs still wait for a click in Cura.
+  The app is given the same guidance the panel's Claude gets, including Notes for Claude.
+- The tool servers refuse requests whose Host isn't this computer (a web page can't reach them through DNS
+  rebinding) and own their port, so a second program can't share it on Windows.
+
 ## 1.3.0
 
 - Works in every Cura 5 release, 5.0.0 to 5.14.1 (SDK 8.0 to 8.13). Each was tested: the self-test passes and the

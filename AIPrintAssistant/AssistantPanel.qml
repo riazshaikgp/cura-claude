@@ -391,6 +391,68 @@ Rectangle
                     color: UM.Theme.getColor("text_inactive")
                 }
 
+                UM.Label { text: "Other AI apps (MCP)"; font: UM.Theme.getFont("default_bold") }
+                UM.CheckBox
+                {
+                    text: "Let other AI apps on this computer use these Cura tools"
+                    checked: manager.mcpEnabled
+                    onClicked: manager.mcpEnabled = checked
+                }
+                UM.Label
+                {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: "For Claude Desktop, Cursor, VS Code or Claude Code in a terminal. Only apps on this computer that have the token can connect. Their tool calls show in this chat, and printing, G-code changes and plugin installs still wait for your click here. Undo this reply doesn't cover them."
+                    color: UM.Theme.getColor("text_inactive")
+                }
+                RowLayout
+                {
+                    visible: manager.mcpEnabled
+                    spacing: UM.Theme.getSize("default_margin").width
+                    UM.Label { text: "Port" }
+                    Cura.TextField
+                    {
+                        Layout.preferredWidth: 80 * screenScaleFactor
+                        text: manager.mcpPort
+                        validator: RegularExpressionValidator { regularExpression: /^\d{4,5}$/ }
+                        onEditingFinished: if (text !== manager.mcpPort) manager.mcpPort = text
+                    }
+                    Cura.SecondaryButton { text: "New token"; onClicked: manager.newMcpToken() }
+                }
+                UM.Label
+                {
+                    visible: manager.mcpEnabled
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: manager.mcpStatus
+                    color: manager.mcpRunning ? UM.Theme.getColor("text") : UM.Theme.getColor("error")
+                }
+                Repeater
+                {
+                    model: manager.mcpRunning ? manager.mcpApps : []
+                    delegate: RowLayout
+                    {
+                        Layout.fillWidth: true
+                        spacing: UM.Theme.getSize("default_margin").width
+                        UM.Label
+                        {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            text: "<b>" + modelData.label + "</b>: " + modelData.where
+                        }
+                        Cura.SecondaryButton { text: "Copy setup"; onClicked: manager.copyMcpSetup(modelData.key) }
+                    }
+                }
+                UM.Label
+                {
+                    visible: manager.mcpRunning
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    font: UM.Theme.getFont("small")
+                    color: UM.Theme.getColor("text_inactive")
+                    text: "The copied setup contains the token: keep it private. New token disconnects every app until you copy the setup again."
+                }
+
                 UM.Label { text: "Self-test"; font: UM.Theme.getFont("default_bold") }
                 UM.Label
                 {

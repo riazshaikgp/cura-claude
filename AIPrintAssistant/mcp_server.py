@@ -1,29 +1,53 @@
-"""Minimal MCP server (streamable HTTP transport, plain JSON responses) for Claude Code.
+"""Minimal MCP server (streamable HTTP transport, plain JSON responses).
 
-Listens on 127.0.0.1 only, on a random port, and requires a per-session bearer token. It speaks just the
-parts of MCP that Claude Code needs for tools: initialize, notifications, ping, tools/list and tools/call.
+Two are used: one for the panel's own Claude Code runs (random port, a new token each Cura session) and, when the
+user turns it on in Settings, one for other AI apps (a fixed port and a saved token). Both listen on 127.0.0.1 only,
+require the bearer token, and refuse requests whose Host isn't this computer (so a web page can't reach them through
+DNS rebinding). They speak the parts of MCP needed for tools: initialize (with instructions), notifications, ping,
+tools/list and tools/call.
 """
 import base64
 import json
 import secrets
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 PROTOCOL_VERSION = "2025-06-18"
 
 
+class _ExclusiveServer(ThreadingHTTPServer):
+    """An HTTP server that owns its port: Python's default (SO_REUSEADDR) lets a second program listen on the same
+    port on Windows, so a fixed port could be silently shared and requests reach the wrong one."""
+    allow_reuse_address = False
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):  # Windows
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 class McpServer:
-    def __init__(self, tools: List[Dict[str, Any]], call: Callable[[str, Dict[str, Any]], Any], log: Callable[[str], None]):
-        """tools: [{name, description, inputSchema}]; call(name, arguments) -> JSON-serialisable result (raises on error)."""
+    def __init__(self, tools: List[Dict[str, Any]], call: Callable[[str, Dict[str, Any]], Any], log: Callable[[str], None],
+                 port: int = 0, token: Optional[str] = None, instructions: Optional[Callable[[], str]] = None,
+                 on_call: Optional[Callable[[str, Dict[str, Any]], Callable[[bool], None]]] = None,
+                 version: str = "0.1.0", thread_name: str = "AIPrintAssistantMCP"):
+        """tools: [{name, description, inputSchema}]; call(name, arguments) -> JSON-serialisable result (raises on error).
+        port 0 = a free port. instructions() is sent to the client at initialize. on_call(name, arguments) is told
+        about each tool call and returns a function called with True / False when it ends. Raises OSError when the
+        port is taken."""
         self._tools = tools
         self._call = call
         self._log = log
-        self.token = secrets.token_urlsafe(32)
-        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self._instructions = instructions
+        self._on_call = on_call
+        self._version = version
+        self.token = token or secrets.token_urlsafe(32)
+        self._httpd = _ExclusiveServer(("127.0.0.1", port), self._handler())
         self._httpd.daemon_threads = True
         self.port = self._httpd.server_address[1]
-        self._thread = threading.Thread(target=self._httpd.serve_forever, name="AIPrintAssistantMCP", daemon=True)
+        self._thread = threading.Thread(target=self._httpd.serve_forever, name=thread_name, daemon=True)
 
     @property
     def url(self) -> str:
@@ -40,15 +64,22 @@ class McpServer:
         method = msg.get("method")
         params = msg.get("params") or {}
         if method == "initialize":
-            return {"protocolVersion": params.get("protocolVersion", PROTOCOL_VERSION),
-                    "capabilities": {"tools": {"listChanged": False}},
-                    "serverInfo": {"name": "cura", "version": "0.1.0"}}
+            result = {"protocolVersion": params.get("protocolVersion", PROTOCOL_VERSION),
+                      "capabilities": {"tools": {"listChanged": False}},
+                      "serverInfo": {"name": "cura", "version": self._version}}
+            if self._instructions is not None:
+                try:
+                    result["instructions"] = self._instructions()
+                except Exception as e:
+                    self._log(f"could not build the instructions: {e}")
+            return result
         if method == "ping":
             return {}
         if method == "tools/list":
             return {"tools": self._tools}
         if method == "tools/call":
             name = params.get("name", "")
+            done = self._on_call(name, params.get("arguments") or {}) if self._on_call else None
             try:
                 result = self._call(name, params.get("arguments") or {})
                 images = result.pop("_images", []) if isinstance(result, dict) else []
@@ -61,9 +92,13 @@ class McpServer:
                                             "data": base64.b64encode(f.read()).decode("ascii")})
                     except OSError as e:
                         self._log(f"could not attach image {path}: {e}")
+                if done:
+                    done(True)
                 return {"content": content, "isError": False}
             except Exception as e:  # tool errors go back to Claude as tool errors, not protocol errors
                 self._log(f"tool {name} failed: {e}")
+                if done:
+                    done(False)
                 return {"content": [{"type": "text", "text": f"ERROR: {e}"}], "isError": True}
         raise KeyError(method)
 
@@ -85,6 +120,9 @@ class McpServer:
                     self.wfile.write(data)
 
             def _authorised(self) -> bool:
+                host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
+                if host not in ("127.0.0.1", "localhost", "::1"):  # DNS rebinding: a web page using another name
+                    return False
                 return secrets.compare_digest(self.headers.get("Authorization", ""), f"Bearer {server.token}")
 
             def do_GET(self):  # no server-to-client stream

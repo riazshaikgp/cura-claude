@@ -24,6 +24,7 @@ from . import claude_check
 from . import compat
 from . import cura_tools
 from . import follow
+from . import mcp_setup
 from . import settings as plugin_settings
 from .mcp_server import McpServer
 
@@ -186,6 +187,8 @@ class AIPrintAssistant(QObject, Extension):
         self._session_id: Optional[str] = None
         self._proc: Optional[subprocess.Popen] = None
         self._server: Optional[McpServer] = None
+        self._apps_server: Optional[McpServer] = None  # for other AI apps, when turned on
+        self._apps_status = "Off"
         self._workerDone.connect(self._finished)
         app = CuraApplication.getInstance()
         prefs = app.getPreferences()
@@ -219,6 +222,7 @@ class AIPrintAssistant(QObject, Extension):
         self._ensurePanel()
         self._restore_state()
         self.checkSetup()
+        self._apply_apps_server()
         if os.environ.get(AUTOTEST_ENV):
             self._autotest_start()
 
@@ -606,6 +610,88 @@ class AIPrintAssistant(QObject, Extension):
                 return json.load(f).get("version", "")
         except (OSError, ValueError):
             return ""
+
+    # ---- MCP server for other AI apps (Settings > Other AI apps) -----------------------------------------------------
+    # Off by default. When on: a fixed port and a saved token, so Claude Desktop, Cursor, VS Code or Claude Code
+    # elsewhere can use the same Cura tools. Every call shows in the chat; approval cards still wait for the user.
+    mcpChanged = pyqtSignal()
+
+    def _apps_instructions(self) -> str:
+        return ("These tools work inside UltiMaker Cura on the user's computer, through the AI Print Assistant "
+                "plugin. Anything that starts a print, changes start/end G-code, installs a plugin or restarts Cura "
+                "shows an approval card in Cura's assistant panel and waits for the user's click there.\n\n"
+                + SYSTEM_PROMPT + (BOSL2_PROMPT if plugin_settings.bosl2_folder() else "")
+                + "\n\n" + self._workspace_text())
+
+    def _apps_call(self, name: str, arguments: dict):
+        row = self._add("tool", "Outside app: " + self._tool_label(name, arguments), "running")
+        return lambda ok: self._change(row, "extra", "ok" if ok else "error")
+
+    def _apply_apps_server(self) -> None:
+        """Start, restart or stop the server to match the settings."""
+        if self._apps_server is not None:
+            self._apps_server.stop()
+            self._apps_server = None
+        if not plugin_settings.mcp_enabled():
+            self._apps_status = "Off"
+        else:
+            port = plugin_settings.mcp_port()
+            try:
+                self._apps_server = McpServer(cura_tools.TOOL_DEFS, cura_tools.call_tool,
+                                              lambda msg: Logger.log("w", f"AI Print Assistant (other apps): {msg}"),
+                                              port=port, token=plugin_settings.mcp_token(),
+                                              instructions=self._apps_instructions, on_call=self._apps_call,
+                                              version=self._plugin_version() or "1", thread_name="AIPrintAssistantMCPApps")
+                self._apps_server.start()
+                self._apps_status = f"On: {self._apps_server.url}"
+                Logger.log("i", f"AI Print Assistant: MCP server for other apps on 127.0.0.1:{port}")
+            except OSError as e:
+                why = ("Windows has reserved this port" if getattr(e, "winerror", None) == 10013
+                       else "another program uses this port" if getattr(e, "winerror", None) == 10048
+                       or e.errno in (98, 48) else (e.strerror or str(e)))
+                self._apps_status = f"Couldn't start on port {port}: {why}. Choose another port."
+                Logger.log("w", "AI Print Assistant: " + self._apps_status)
+        self.mcpChanged.emit()
+
+    @pyqtProperty(bool, notify=mcpChanged)
+    def mcpEnabled(self) -> bool:
+        return plugin_settings.mcp_enabled()
+
+    @mcpEnabled.setter
+    def mcpEnabled(self, value: bool) -> None:
+        CuraApplication.getInstance().getPreferences().setValue(plugin_settings.MCP_ENABLED, bool(value))
+        self._apply_apps_server()
+
+    @pyqtProperty(str, notify=mcpChanged)
+    def mcpPort(self) -> str:
+        return str(plugin_settings.mcp_port())
+
+    @mcpPort.setter
+    def mcpPort(self, value: str) -> None:
+        CuraApplication.getInstance().getPreferences().setValue(plugin_settings.MCP_PORT, str(value).strip())
+        self._apply_apps_server()
+
+    @pyqtProperty(str, notify=mcpChanged)
+    def mcpStatus(self) -> str:
+        return self._apps_status
+
+    @pyqtProperty(bool, notify=mcpChanged)
+    def mcpRunning(self) -> bool:
+        return self._apps_server is not None
+
+    @pyqtProperty("QVariantList", constant=True)
+    def mcpApps(self):
+        return [{"key": k, "label": v, "where": mcp_setup.WHERE[k]} for k, v in mcp_setup.APPS.items()]
+
+    @pyqtSlot(str)
+    def copyMcpSetup(self, app: str) -> None:
+        url = f"http://127.0.0.1:{plugin_settings.mcp_port()}/mcp"
+        self.copyText(mcp_setup.snippets(url, plugin_settings.mcp_token())[app])
+
+    @pyqtSlot()
+    def newMcpToken(self) -> None:
+        plugin_settings.mcp_token(new=True)
+        self._apply_apps_server()
 
     # ---- first-run check: is Claude Code installed and signed in? -------------------------------------------------
     setupChanged = pyqtSignal()
@@ -1381,6 +1467,12 @@ class AIPrintAssistant(QObject, Extension):
         """Claude Code runs in its own folder, whose CLAUDE.md describes how it works inside Cura."""
         workdir = plugin_settings.data_dir("workspace")
         os.makedirs(workdir, exist_ok=True)
+        with open(os.path.join(workdir, "CLAUDE.md"), "w", encoding="utf-8") as f:
+            f.write(self._workspace_text())
+        return workdir
+
+    def _workspace_text(self) -> str:
+        """workspace_CLAUDE.md plus what this Cura version can't do and the user's own notes."""
         src = os.path.join(PluginRegistry.getInstance().getPluginPath(PLUGIN_ID), "workspace_CLAUDE.md")
         text = ""
         if os.path.exists(src):
@@ -1392,12 +1484,12 @@ class AIPrintAssistant(QObject, Extension):
         notes = plugin_settings.user_notes()
         if notes:  # the user's own notes (Settings), kept in their Cura preferences, never in the plugin
             text = text.rstrip() + "\n\n## Notes from the user\n\n" + notes + "\n"
-        with open(os.path.join(workdir, "CLAUDE.md"), "w", encoding="utf-8") as f:
-            f.write(text)
-        return workdir
+        return text
 
     def _shutdown(self) -> None:
         self._save_state()  # the scene is still there while Cura shuts down
         self.stop()
         if self._server:
             self._server.stop()
+        if self._apps_server:
+            self._apps_server.stop()

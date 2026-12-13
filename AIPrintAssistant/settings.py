@@ -48,6 +48,10 @@ LIMIT_CONVERSATION = PREFIX + "limit_conversation_usd"  # 0 = no limit
 LIMIT_DAY = PREFIX + "limit_day_usd"
 DAY_DATE = PREFIX + "spent_date"  # the day DAY_SPENT counts (YYYY-MM-DD)
 DAY_SPENT = PREFIX + "spent_today_usd"
+MCP_ENABLED = PREFIX + "mcp_for_other_apps"  # the MCP server for other AI apps (off by default)
+MCP_PORT = PREFIX + "mcp_port"
+MCP_TOKEN = PREFIX + "mcp_token"
+MCP_DEFAULT_PORT = 41741  # below 49152: Windows (Hyper-V, WSL) reserves moving blocks of ports above it
 
 # Claude Code model aliases (each points at the newest model of that family); "" = Claude Code's default.
 MODEL_OPTIONS = [("", "Default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")]
@@ -121,6 +125,9 @@ def register() -> None:
     prefs.addPreference(LIMIT_DAY, "0")
     prefs.addPreference(DAY_DATE, "")
     prefs.addPreference(DAY_SPENT, "0")
+    prefs.addPreference(MCP_ENABLED, False)
+    prefs.addPreference(MCP_PORT, str(MCP_DEFAULT_PORT))
+    prefs.addPreference(MCP_TOKEN, "")
     if not str(prefs.getValue(MODEL_FOLDERS) or "").strip():
         prefs.setValue(MODEL_FOLDERS, _default_model_folder())
     if not str(prefs.getValue(DESIGNS_FOLDER) or "").strip():
@@ -241,6 +248,28 @@ def add_spent_today(cost: float) -> None:
     total = spent_today() + max(0.0, cost)
     _prefs().setValue(DAY_DATE, time.strftime("%Y-%m-%d"))
     _prefs().setValue(DAY_SPENT, f"{total:.4f}")
+
+
+def mcp_enabled() -> bool:
+    return _prefs().getValue(MCP_ENABLED) in (True, "True", "true")
+
+
+def mcp_port() -> int:
+    try:
+        port = int(str(_prefs().getValue(MCP_PORT) or MCP_DEFAULT_PORT))
+    except ValueError:
+        return MCP_DEFAULT_PORT
+    return port if 1024 <= port <= 65535 else MCP_DEFAULT_PORT
+
+
+def mcp_token(new: bool = False) -> str:
+    """The token other AI apps send; made (or replaced, with new=True) and saved on first use."""
+    import secrets
+    token = str(_prefs().getValue(MCP_TOKEN) or "")
+    if new or len(token) < 20:
+        token = secrets.token_urlsafe(32)
+        _prefs().setValue(MCP_TOKEN, token)
+    return token
 
 
 def user_notes() -> str:

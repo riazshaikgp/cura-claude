@@ -53,7 +53,9 @@ Not made by or affiliated with Anthropic or UltiMaker.
 ## Notes for reviewers
 
 - **Network:** the plugin runs a tool server on 127.0.0.1 only (random port, per-session bearer token) for the
-  Claude Code process it starts. It contacts the user's own printers (Moonraker or OctoPrint), the UltiMaker Marketplace API when
+  Claude Code process it starts. Only if the user turns on "Other AI apps" in Settings, a second one listens on
+  127.0.0.1 on a fixed port with a saved token, for the user's own MCP clients; it refuses requests whose Host
+  isn't the local machine. It contacts the user's own printers (Moonraker or OctoPrint), the UltiMaker Marketplace API when
   Claude searches it, and only on a button press in Settings, files.openscad.org (OpenSCAD portable zip, SHA-256
   fixed in `settings.py`) and GitHub (BOSL2 release).
 - **Other packages:** `install_plugin` downloads a Marketplace package, checks its MD5 and installs it through Cura's
