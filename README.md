@@ -11,7 +11,7 @@ are served by an MCP server inside the plugin on 127.0.0.1 (random port, per-ses
 
 Tools: `get_printer`, `get_scene`, `get_settings`, `search_settings`, `slice_and_report`; `set_settings`,
 `reset_settings`, `undo_settings_change` (user-changes layer only, Cura's hard limits enforced, no `machine_*`);
-`find_models`, `open_model`; `printer_status` (Moonraker, read-only); `build_design`, `read_design`, `list_designs`
+`clear_plate`, `remove_objects` (undoable with Ctrl+Z); `find_models`, `open_model`; `printer_status` (Moonraker, read-only); `build_design`, `read_design`, `list_designs`
 (OpenSCAD: Claude writes the script, the plugin renders it with a time limit, loads the STL, and renders iso/front/top
 previews that appear in the chat and are sent back to Claude so it can check its own design).
 
@@ -23,3 +23,6 @@ Settings (panel → ⚙ Settings, stored in cura.cfg `[claude_assistant]`): defa
 OpenSCAD location (found automatically when installed in Program Files).
 Planned: move/scale/rotate/replace models, start/end G-code (with confirmation).
 Needs Claude Code signed in on the command line (`claude auth login`).
+
+A Model drop-down under the prompt picks the Claude model (Default, Opus, Sonnet, Haiku, Fable: Claude Code aliases for
+the newest of each); the line beside it shows the model that answered last.

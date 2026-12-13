@@ -16,6 +16,10 @@ DESIGNS_FOLDER = PREFIX + "designs_folder"
 OPENSCAD_PATH = PREFIX + "openscad_path"
 ALLOW_WEB = PREFIX + "allow_web"
 SHOW_THINKING = PREFIX + "show_thinking"
+MODEL = PREFIX + "model"
+
+# Claude Code model aliases (each points at the newest model of that family); "" = Claude Code's default.
+MODEL_OPTIONS = [("", "Default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku"), ("fable", "Fable")]
 
 
 def _prefs():
@@ -49,6 +53,7 @@ def register() -> None:
     prefs.addPreference(OPENSCAD_PATH, "")
     prefs.addPreference(ALLOW_WEB, True)
     prefs.addPreference(SHOW_THINKING, True)
+    prefs.addPreference(MODEL, "")
     if not str(prefs.getValue(MODEL_FOLDERS) or "").strip():
         prefs.setValue(MODEL_FOLDERS, _default_model_folder())
     if not str(prefs.getValue(DESIGNS_FOLDER) or "").strip():
@@ -79,6 +84,11 @@ def allow_web() -> bool:
 
 def show_thinking() -> bool:
     return _prefs().getValue(SHOW_THINKING) in (True, "True", "true")
+
+
+def model() -> str:
+    value = str(_prefs().getValue(MODEL) or "")
+    return value if value in [v for v, _ in MODEL_OPTIONS] else ""
 
 
 def openscad_path() -> Optional[str]:

@@ -549,6 +549,32 @@ Rectangle
                     onClicked: manager.stop()
                 }
             }
+
+            RowLayout
+            {
+                Layout.fillWidth: true
+                spacing: UM.Theme.getSize("narrow_margin").width
+                UM.Label { text: "Model"; color: UM.Theme.getColor("text_inactive") }
+                Cura.ComboBox
+                {
+                    id: modelBox
+                    Layout.preferredWidth: 140 * screenScaleFactor
+                    height: UM.Theme.getSize("setting_control").height
+                    model: manager.modelOptions
+                    textRole: "label"
+                    currentIndex: manager.modelIndex
+                    enabled: !manager.busy
+                    onActivated: function(index) { manager.modelIndex = index }
+                }
+                UM.Label
+                {
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    color: UM.Theme.getColor("text_inactive")
+                    font: UM.Theme.getFont("small")
+                    text: manager.activeModel.length > 0 ? "Last reply: " + manager.activeModel : ""
+                }
+            }
         }
     }
 

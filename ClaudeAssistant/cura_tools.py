@@ -206,6 +206,38 @@ def slice_and_report(args: Dict[str, Any]) -> Dict[str, Any]:
     return on_main(report)
 
 
+# ---- clearing the plate ------------------------------------------------------------------------------------------
+
+def clear_plate(_args: Dict[str, Any]) -> Dict[str, Any]:
+    def work():
+        names = [n.getName() for n in _objects()]
+        if names:
+            _app().deleteAll()  # one undoable operation: Ctrl+Z in Cura brings everything back
+        return {"removed": names, "count": len(names),
+                "note": "Ctrl+Z in Cura restores them" if names else "the plate was already empty"}
+    return on_main(work)
+
+
+def remove_objects(args: Dict[str, Any]) -> Dict[str, Any]:
+    wanted = [str(n) for n in (args.get("names") or [])]
+    if not wanted:
+        raise ValueError("give the object names to remove (from get_scene)")
+
+    def work():
+        from UM.Operations.GroupedOperation import GroupedOperation
+        from UM.Operations.RemoveSceneNodeOperation import RemoveSceneNodeOperation
+        nodes = [n for n in _objects() if n.getName() in wanted]
+        missing = sorted(set(wanted) - {n.getName() for n in nodes})
+        if nodes:
+            op = GroupedOperation()
+            for n in nodes:
+                op.addOperation(RemoveSceneNodeOperation(n))
+            op.push()  # one undo step
+        return {"removed": [n.getName() for n in nodes], "not_found": missing,
+                "left_on_plate": [n.getName() for n in _objects()]}
+    return on_main(work)
+
+
 # ---- changing settings -------------------------------------------------------------------------------------------
 # Changes go into the user-changes layer of the active printer's stacks, exactly as if typed into Cura's print
 # settings panel (they show there with the reset arrow, and Cura's own "discard changes" clears them).
@@ -689,6 +721,15 @@ TOOLS = [
       "inputSchema": {"type": "object", "properties": {
           "timeout_s": {"type": "number", "description": "Give up after this many seconds (default 300)"}},
           "additionalProperties": False}}, slice_and_report),
+    ({"name": "clear_plate",
+      "description": "Remove every object from Cura's build plate (one step the user can undo with Ctrl+Z).",
+      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}, clear_plate),
+    ({"name": "remove_objects",
+      "description": "Remove the named objects from the build plate (names as get_scene reports them; undoable "
+                     "with Ctrl+Z). If several objects share a name, all of them are removed.",
+      "inputSchema": {"type": "object", "properties": {
+          "names": {"type": "array", "items": {"type": "string"}}},
+          "required": ["names"], "additionalProperties": False}}, remove_objects),
     ({"name": "set_settings",
       "description": "Change print settings on the active printer, as if the user typed them into Cura's print settings "
                      "panel. Per-extruder settings go to the given extruder (default 0, or 'all'); global ones to the "
