@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional
@@ -671,6 +672,23 @@ def _md5_matches(data: bytes, expected: str) -> bool:
     return False
 
 
+def _download_package(url: str) -> bytes:
+    """The download address redirects to a storage link signed for 30 s, which the Marketplace keeps handing out for
+    a while after it expires (HTTP 400 "ExpiredToken"); a fresh one comes within about a minute, so retry."""
+    last = None
+    for attempt in range(6):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Cura-ClaudeAssistant"})
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as e:
+            if e.code not in (400, 403):
+                raise
+            last = e
+            time.sleep(15)
+    raise RuntimeError(f"the Marketplace download kept failing ({last}); try again in a minute")
+
+
 def search_marketplace(args: Dict[str, Any]) -> Dict[str, Any]:
     query = str(args.get("query", "")).strip()
     if not query:
@@ -697,9 +715,7 @@ def install_plugin(args: Dict[str, Any]) -> Dict[str, Any]:
 
     # Download and check it before asking, so the user sees the real licence.
     url = p.get("download_url") or f"{_marketplace_url()}/packages/{package_id}/download"
-    req = urllib.request.Request(url, headers={"User-Agent": "Cura-ClaudeAssistant"})
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        data = resp.read()
+    data = _download_package(url)
     if p.get("md5_hash") and not _md5_matches(data, str(p["md5_hash"])):
         raise RuntimeError("the download doesn't match the Marketplace's checksum; not installing")
     fd, path = tempfile.mkstemp(suffix=".curapackage", prefix="claude-")
