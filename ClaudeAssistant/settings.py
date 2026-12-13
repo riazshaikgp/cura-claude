@@ -7,6 +7,7 @@
 - openscad_path: OpenSCAD's openscad.exe (or openscad.com); found automatically on first start if installed
 """
 import os
+import re
 import shutil
 from typing import List, Optional
 
@@ -105,17 +106,103 @@ def model() -> str:
     return value if value in [v for v, _ in MODEL_OPTIONS] else ""
 
 
+_library_path_cache: List[str] = []
+
+
+def openscad_library_path() -> Optional[str]:
+    """OpenSCAD's own "User Library Path" (from openscad --info), e.g. Documents\\OpenSCAD\\libraries."""
+    if _library_path_cache:
+        return _library_path_cache[0] or None
+    found = ""
+    exe = openscad_path()
+    if exe:
+        import subprocess
+        try:
+            out = subprocess.run([exe, "--info"], capture_output=True, timeout=30,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            for line in (out.stdout + out.stderr).decode("utf-8", errors="replace").splitlines():
+                if line.strip().startswith("User Library Path:"):
+                    found = os.path.normpath(line.split(":", 1)[1].strip())
+                    break
+        except Exception:
+            pass
+    _library_path_cache.append(found)
+    return found or None
+
+
 def bosl2_folder() -> Optional[str]:
-    """BOSL2 in one of OpenSCAD's library folders (OPENSCADPATH, or Documents\\OpenSCAD\\libraries, also under
-    OneDrive when Documents is redirected there)."""
+    """BOSL2 in one of OpenSCAD's library folders (OPENSCADPATH, OpenSCAD's user library path, or
+    Documents\\OpenSCAD\\libraries, also under OneDrive when Documents is redirected there)."""
     home = os.path.expanduser("~")
     candidates = [p for p in os.environ.get("OPENSCADPATH", "").split(os.pathsep) if p]
+    if _library_path_cache and _library_path_cache[0]:
+        candidates.append(_library_path_cache[0])
     candidates += [os.path.join(home, "OneDrive", "Documents", "OpenSCAD", "libraries"),
                    os.path.join(home, "Documents", "OpenSCAD", "libraries")]
     for base in candidates:
         if os.path.isfile(os.path.join(base, "BOSL2", "std.scad")):
             return os.path.join(base, "BOSL2")
     return None
+
+
+def bosl2_version() -> str:
+    folder = bosl2_folder()
+    try:
+        with open(os.path.join(folder, "VERSION-INSTALLED.txt"), encoding="utf-8") as f:
+            return f.read().split(" (")[0].replace("BOSL2 ", "").strip()
+    except (OSError, TypeError):
+        return ""
+
+
+def install_bosl2(progress) -> str:
+    """Download BOSL2's latest GitHub release and install its library files into OpenSCAD's user library path.
+    progress(text) reports steps. Returns the installed folder. Raises on failure."""
+    import io
+    import json
+    import shutil
+    import time
+    import urllib.request
+    import zipfile
+    lib = openscad_library_path()
+    if not lib:
+        raise RuntimeError("OpenSCAD isn't set up (or didn't report its library folder); set its location first")
+    headers = {"User-Agent": "Cura-ClaudeAssistant", "Accept": "application/vnd.github+json"}
+    progress("Asking GitHub for the latest BOSL2 release…")
+    with urllib.request.urlopen(urllib.request.Request(
+            "https://api.github.com/repos/BelfrySCAD/BOSL2/releases/latest", headers=headers), timeout=30) as r:
+        release = json.loads(r.read().decode("utf-8"))
+    tag = release["tag_name"]
+    if not re.fullmatch(r"v?[0-9][0-9A-Za-z.\-]*", tag):
+        raise RuntimeError(f"unexpected release name {tag!r}")
+    progress(f"Downloading BOSL2 {tag}…")
+    url = f"https://github.com/BelfrySCAD/BOSL2/archive/refs/tags/{tag}.zip"
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Cura-ClaudeAssistant"}),
+                                timeout=180) as r:
+        data = r.read()
+    zf = zipfile.ZipFile(io.BytesIO(data))
+    files = {}
+    for name in zf.namelist():
+        parts = name.split("/", 1)
+        if len(parts) == 2 and parts[1] and "/" not in parts[1] and \
+                (parts[1].endswith(".scad") or parts[1] in ("LICENSE", "README.md")):
+            files[parts[1]] = zf.read(name)
+    if "std.scad" not in files:
+        raise RuntimeError("the download doesn't look like BOSL2 (no std.scad)")
+    progress(f"Installing {len(files)} files…")
+    dest = os.path.join(lib, "BOSL2")
+    staging = dest + ".installing"
+    shutil.rmtree(staging, ignore_errors=True)
+    os.makedirs(staging)
+    for rel, content in files.items():
+        with open(os.path.join(staging, rel), "wb") as f:
+            f.write(content)
+    with open(os.path.join(staging, "VERSION-INSTALLED.txt"), "w", encoding="utf-8") as f:
+        f.write(f"BOSL2 {tag} (GitHub release {release.get('published_at', '')[:10]}), installed "
+                f"{time.strftime('%Y-%m-%d')} by the Cura Claude Assistant\n")
+    if os.path.isdir(dest):
+        shutil.rmtree(dest)
+    os.replace(staging, dest)
+    return dest
 
 
 def openscad_path() -> Optional[str]:

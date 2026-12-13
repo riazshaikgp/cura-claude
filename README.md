@@ -55,3 +55,5 @@ Each reply ends with its time, tokens and estimated API cost (on a subscription 
 BOSL2 (optional; v2.0.791 installed 2026-12-13 at the user's request although its README calls it beta) lives in
 `%USERPROFILE%\OneDrive\Documents\OpenSCAD\libraries\BOSL2` (only the top-level .scad files, LICENSE and README from
 the release archive). When it is found, Claude is told to use it (rounding, threads, screws, gears, hinges, snap fits).
+If it is missing, Settings shows an "Install BOSL2" button: it downloads the latest GitHub release and installs the
+same files into OpenSCAD's own user library path (from `openscad --info`).

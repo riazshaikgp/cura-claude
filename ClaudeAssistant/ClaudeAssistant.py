@@ -121,6 +121,8 @@ class ClaudeAssistant(QObject, Extension):
         self._notes = []  # things the user did outside the chat (e.g. design sliders), told to Claude next time
         self._conversation_cost = 0.0
         self._rebuilding = set()
+        self._bosl2_progress = ""
+        self._bosl2Progress.connect(self._setBosl2Progress)
         self._active_model = ""
         self._busy = False
         self._session_id: Optional[str] = None
@@ -380,8 +382,42 @@ class ClaudeAssistant(QObject, Extension):
 
     @pyqtProperty(str, notify=settingsChanged)
     def bosl2Status(self) -> str:
+        if self._bosl2_progress:
+            return self._bosl2_progress
         folder = plugin_settings.bosl2_folder()
-        return f"BOSL2 library: found in {folder}" if folder else "BOSL2 library: not installed (optional)"
+        if folder:
+            version = plugin_settings.bosl2_version()
+            return f"BOSL2 library{' ' + version if version else ''}: installed in {folder}"
+        return ("BOSL2 library: not installed. Optional: it gives Claude threads, screws, gears, hinges and rounded "
+                "edges in designs. Its authors call it beta code.")
+
+    @pyqtProperty(bool, notify=settingsChanged)
+    def bosl2Installed(self) -> bool:
+        return plugin_settings.bosl2_folder() is not None
+
+    @pyqtProperty(bool, notify=settingsChanged)
+    def bosl2Installing(self) -> bool:
+        return bool(self._bosl2_progress) and not self._bosl2_progress.startswith(("Couldn't", "Installed"))
+
+    _bosl2Progress = pyqtSignal(str)
+
+    @pyqtSlot()
+    def installBosl2(self) -> None:
+        if self.bosl2Installing:
+            return
+
+        def work():
+            try:
+                dest = plugin_settings.install_bosl2(lambda text: self._bosl2Progress.emit(text))
+                self._bosl2Progress.emit(f"Installed BOSL2 {plugin_settings.bosl2_version()} in {dest}")
+            except Exception as e:
+                self._bosl2Progress.emit(f"Couldn't install BOSL2: {e}")
+        threading.Thread(target=work, name="ClaudeAssistantBOSL2", daemon=True).start()
+
+    @pyqtSlot(str)
+    def _setBosl2Progress(self, text: str) -> None:
+        self._bosl2_progress = text
+        self.settingsChanged.emit()
 
     @pyqtProperty(str, notify=settingsChanged)
     def openscadStatus(self) -> str:

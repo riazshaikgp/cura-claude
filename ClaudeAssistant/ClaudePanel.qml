@@ -320,6 +320,14 @@ Rectangle
                     text: manager.bosl2Status
                     color: UM.Theme.getColor("text_inactive")
                 }
+                Cura.SecondaryButton
+                {
+                    visible: !manager.bosl2Installed || manager.bosl2Installing
+                    enabled: !manager.bosl2Installing && manager.openscadPath.length > 0
+                    text: manager.bosl2Installing ? "Installing…" : "Install BOSL2"
+                    tooltip: "Downloads the latest BOSL2 release from GitHub into OpenSCAD's library folder"
+                    onClicked: manager.installBosl2()
+                }
             }
         }
 
