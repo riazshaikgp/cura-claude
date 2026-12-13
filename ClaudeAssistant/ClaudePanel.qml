@@ -372,6 +372,7 @@ Rectangle
                                            : model.kind === "thinking" ? thinkingMsg
                                            : model.kind === "tool" ? toolMsg
                                            : model.kind === "image" ? imageMsg
+                                           : model.kind === "approval" ? approvalMsg
                                            : statusMsg
                         }
                     }
@@ -496,6 +497,93 @@ Rectangle
                         elide: Text.ElideRight
                         color: UM.Theme.getColor("text_inactive")
                         text: msg.body + "  (click to open)"
+                    }
+                }
+            }
+
+            Component
+            {
+                id: approvalMsg
+                Rectangle
+                {
+                    property var info: JSON.parse(msg.body)
+                    width: parent ? parent.width : 0
+                    height: approvalColumn.implicitHeight + 2 * UM.Theme.getSize("default_margin").height
+                    radius: UM.Theme.getSize("default_radius").width
+                    color: UM.Theme.getColor("main_background")
+                    border.width: 2 * UM.Theme.getSize("default_lining").width
+                    border.color: msg.extra === "pending" ? UM.Theme.getColor("primary") : UM.Theme.getColor("lining")
+
+                    Column
+                    {
+                        id: approvalColumn
+                        anchors { left: parent.left; right: parent.right; top: parent.top
+                                  margins: UM.Theme.getSize("default_margin").width }
+                        spacing: UM.Theme.getSize("narrow_margin").height
+
+                        UM.Label { text: info.title; font: UM.Theme.getFont("default_bold") }
+                        UM.Label
+                        {
+                            width: parent.width; wrapMode: Text.WordWrap
+                            text: "<b>" + info.name + "</b> " + info.version + " by " + info.author
+                                  + (info.verified ? " (verified by UltiMaker)" : "")
+                            textFormat: Text.StyledText
+                        }
+                        UM.Label
+                        {
+                            width: parent.width; wrapMode: Text.WordWrap
+                            color: UM.Theme.getColor("text_inactive")
+                            text: info.downloads + " downloads, updated " + info.last_updated
+                                  + (info.installed_version ? ". Installed now: " + info.installed_version : "")
+                        }
+                        UM.Label { width: parent.width; wrapMode: Text.WordWrap; text: info.description }
+                        UM.Label
+                        {
+                            width: parent.width; wrapMode: Text.WordWrap; visible: info.reason.length > 0
+                            text: "Why: " + info.reason
+                            font: UM.Theme.getFont("default_italic")
+                        }
+                        UM.Label
+                        {
+                            visible: info.page.length > 0
+                            text: "<a href=\"" + info.page + "\">Marketplace page</a>"
+                            textFormat: Text.StyledText
+                            onLinkActivated: function(link) { Qt.openUrlExternally(link) }
+                        }
+                        UM.Label
+                        {
+                            visible: info.licence.length > 0
+                            text: (licenceText.visible ? "▾ " : "▸ ") + "Licence"
+                            MouseArea
+                            {
+                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                onClicked: licenceText.visible = !licenceText.visible
+                            }
+                        }
+                        TextEdit
+                        {
+                            id: licenceText
+                            visible: false
+                            width: parent.width
+                            readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap
+                            font: UM.Theme.getFont("small"); color: UM.Theme.getColor("text_inactive")
+                            text: info.licence
+                        }
+                        Row
+                        {
+                            visible: msg.extra === "pending"
+                            spacing: UM.Theme.getSize("default_margin").width
+                            Cura.PrimaryButton { text: "Install"; onClicked: manager.answerApproval(row, true) }
+                            Cura.SecondaryButton { text: "Decline"; onClicked: manager.answerApproval(row, false) }
+                        }
+                        UM.Label
+                        {
+                            visible: msg.extra !== "pending"
+                            color: UM.Theme.getColor("text_inactive")
+                            text: msg.extra === "approved" ? "You approved this. Restart Cura to load it."
+                                : msg.extra === "declined" ? "You declined this."
+                                : "No answer in time; not installed."
+                        }
                     }
                 }
             }

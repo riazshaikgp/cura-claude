@@ -54,6 +54,10 @@ SYSTEM_PROMPT = """You are working inside UltiMaker Cura for the user, through t
   Before changing settings based on something you read online, say what you found and what you'll change.
 - clear_plate empties the build plate and remove_objects removes chosen objects; both can be undone with Ctrl+Z
   in Cura. Clear or remove only when the user asks, or when they ask to replace what's there.
+- If a task needs a Cura plugin the user doesn't have (search_marketplace shows what's installed), you may suggest
+  one with install_plugin and a one-sentence reason. Prefer verified or widely used, recently updated plugins.
+  The user approves or declines in the chat; never ask more than once for the same plugin in a conversation.
+  An installed plugin works only after the user restarts Cura: say so.
 - You cannot move, rotate or scale objects or edit the printers' start/end G-code yet.
 - Lengths are mm, temperatures °C, speeds mm/s. Keep answers short; the user reads them in a small panel."""
 
@@ -79,7 +83,7 @@ class ClaudeAssistant(QObject, Extension):
         self._panel = None
         self._button = None
         self._rows = 0
-        self._rows_lock = threading.Lock()
+        self._rows_lock = threading.RLock()
         self._active_model = ""
         self._busy = False
         self._session_id: Optional[str] = None
@@ -90,6 +94,8 @@ class ClaudeAssistant(QObject, Extension):
         prefs = app.getPreferences()
         plugin_settings.register()
         cura_tools.show_image = self._show_image
+        cura_tools.request_approval = self._request_approval
+        self._approvals = {}  # row -> [threading.Event, answer]
         prefs.addPreference("claude_assistant/visible", False)
         prefs.addPreference("claude_assistant/dock_right", True)
         prefs.addPreference("claude_assistant/width", 420)
@@ -284,6 +290,32 @@ class ClaudeAssistant(QObject, Extension):
         url = QUrl.fromLocalFile(path).toString() + f"?t={int(time.time() * 1000)}"  # new URL so QML reloads it
         self._add("image", caption, url)
 
+    def _request_approval(self, info: dict, timeout: float = 600) -> Optional[bool]:
+        """Show an approval card in the chat and wait (on the tool server's thread) for the user's click."""
+        waiter = [threading.Event(), None]
+        with self._rows_lock:  # reserve the row and add it in one step, so the index is right
+            row = self._add("approval", json.dumps(info, ensure_ascii=False), "pending")
+            self._approvals[row] = waiter
+        if not waiter[0].wait(timeout):
+            self._change(row, "extra", "expired")
+        self._approvals.pop(row, None)
+        return waiter[1]
+
+    @pyqtSlot(int, bool)
+    def answerApproval(self, row: int, accepted: bool) -> None:
+        waiter = self._approvals.get(row)
+        if waiter and not waiter[0].is_set():
+            waiter[1] = bool(accepted)
+            waiter[0].set()
+            self._change(row, "extra", "approved" if accepted else "declined")
+
+    def _decline_pending(self) -> None:
+        for row, waiter in list(self._approvals.items()):
+            if not waiter[0].is_set():
+                waiter[1] = False
+                waiter[0].set()
+                self._change(row, "extra", "declined")
+
     @pyqtSlot(str)
     def openUrl(self, url: str) -> None:
         from PyQt6.QtCore import QUrl
@@ -314,6 +346,7 @@ class ClaudeAssistant(QObject, Extension):
 
     @pyqtSlot()
     def stop(self) -> None:
+        self._decline_pending()
         if self._proc and self._proc.poll() is None:
             self._proc.terminate()
             self._add("status", "Stopped")

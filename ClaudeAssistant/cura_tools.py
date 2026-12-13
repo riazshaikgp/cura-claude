@@ -5,10 +5,13 @@ Every tool runs its Cura work on Qt's main thread (Cura's scene and settings are
 thread waits for the result. Coordinates are reported in the printer's frame, in mm, relative to the plate centre:
 x to the right, y to the back, z up (Cura's scene uses y up and z towards the front).
 """
+import base64
+import hashlib
 import json
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -619,6 +622,115 @@ def list_designs(_args: Dict[str, Any]) -> Dict[str, Any]:
     return {"folder": folder, "designs": items}
 
 
+# ---- Cura Marketplace ---------------------------------------------------------------------------------------------
+# Searching is read-only. Installing downloads the package, checks its MD5 against the Marketplace's, and then asks
+# the user in the chat (Install / Decline, with the package's licence); only the user's click installs it. Cura
+# installs packages at its next start, like its own Marketplace.
+
+# Set by the plugin: request_approval(info) shows an approval card and returns True / False (None if no answer).
+request_approval: Optional[Callable[[Dict[str, Any]], Optional[bool]]] = None
+
+MARKETPLACE_API = "https://api.ultimaker.com/cura-packages/v1/cura/v{sdk}"
+
+
+def _marketplace_url() -> str:
+    from UM.Application import Application
+    return MARKETPLACE_API.format(sdk=Application.getInstance().getAPIVersion())
+
+
+def _http_json(url: str) -> Dict[str, Any]:
+    req = urllib.request.Request(url, headers={"User-Agent": "Cura-ClaudeAssistant"})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _package_summary(p: Dict[str, Any]) -> Dict[str, Any]:
+    pm = _app().getPackageManager()
+    installed = pm.getInstalledPackageInfo(p.get("package_id", ""))
+    return {"package_id": p.get("package_id"), "name": p.get("display_name"), "version": p.get("package_version"),
+            "author": (p.get("author") or {}).get("display_name"), "verified": "verified" in (p.get("tags") or []),
+            "downloads": p.get("download_count"), "last_updated": (p.get("last_updated") or "")[:10],
+            "description": (p.get("description") or "")[:400], "website": p.get("website"),
+            "marketplace_page": p.get("marketplace_url"),
+            "installed_version": installed.get("package_version") if installed else None}
+
+
+def _md5_matches(data: bytes, expected: str) -> bool:
+    """The Marketplace gives the MD5 in base64 with '-' for '/' (seen 2026-12); accept the usual forms too."""
+    digest = hashlib.md5(data).digest()
+    expected = expected.strip()
+    if expected.lower() == digest.hex():
+        return True
+    padded = expected + "=" * (-len(expected) % 4)
+    for candidate in (padded.replace("-", "/").replace("_", "+"), padded.replace("-", "+").replace("_", "/")):
+        try:
+            if base64.b64decode(candidate, validate=True) == digest:
+                return True
+        except ValueError:
+            pass
+    return False
+
+
+def search_marketplace(args: Dict[str, Any]) -> Dict[str, Any]:
+    query = str(args.get("query", "")).strip()
+    if not query:
+        raise ValueError("give words to search for, e.g. 'arc welder' or 'calibration'")
+    limit = max(1, min(int(args.get("limit", 10)), 25))
+    url = f"{_marketplace_url()}/packages?package_type=plugin&limit={limit}&search={urllib.parse.quote(query)}"
+    items = _http_json(url).get("data", [])
+    return {"query": query, "results": on_main(lambda: [_package_summary(p) for p in items])}
+
+
+def install_plugin(args: Dict[str, Any]) -> Dict[str, Any]:
+    package_id = str(args.get("package_id", "")).strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+", package_id or ""):
+        raise ValueError("give the package_id from search_marketplace")
+    reason = str(args.get("reason", "")).strip()
+    if request_approval is None:
+        raise RuntimeError("installing needs the Claude panel open in Cura")
+    p = _http_json(f"{_marketplace_url()}/packages/{package_id}").get("data") or {}
+    if p.get("package_type") != "plugin":
+        raise ValueError(f"{package_id} is not a plugin in the Marketplace")
+    summary = on_main(lambda: _package_summary(p))
+    if summary["installed_version"] == p.get("package_version"):
+        return {"package_id": package_id, "status": "already installed", "version": summary["installed_version"]}
+
+    # Download and check it before asking, so the user sees the real licence.
+    url = p.get("download_url") or f"{_marketplace_url()}/packages/{package_id}/download"
+    req = urllib.request.Request(url, headers={"User-Agent": "Cura-ClaudeAssistant"})
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        data = resp.read()
+    if p.get("md5_hash") and not _md5_matches(data, str(p["md5_hash"])):
+        raise RuntimeError("the download doesn't match the Marketplace's checksum; not installing")
+    fd, path = tempfile.mkstemp(suffix=".curapackage", prefix="claude-")
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    try:
+        licence = on_main(lambda: _app().getPackageManager().getPackageLicense(path)) or ""
+        answer = request_approval({
+            "title": "Install Cura plugin?",
+            "name": summary["name"], "version": summary["version"], "author": summary["author"],
+            "verified": summary["verified"], "downloads": summary["downloads"],
+            "last_updated": summary["last_updated"], "installed_version": summary["installed_version"],
+            "description": summary["description"], "reason": reason,
+            "page": summary["marketplace_page"] or summary["website"] or "",
+            "licence": licence.strip()[:1500]})
+        if answer is None:
+            return {"package_id": package_id, "status": "no answer from the user; not installed"}
+        if not answer:
+            return {"package_id": package_id, "status": "the user declined; not installed"}
+        ok = on_main(lambda: _app().getPackageManager().installPackage(path))
+        if not ok:
+            raise RuntimeError("Cura refused the package (see Cura's log)")
+        return {"package_id": package_id, "status": "installed; Cura loads it after a restart",
+                "version": summary["version"]}
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
 def _moonraker_instances() -> Dict[str, Dict[str, Any]]:
     """Printers set up in Cura's MoonrakerConnection plugin: {cura printer name: {url, api_key}}."""
     raw = on_main(lambda: _app().getPreferences().getValue("moonraker/instances"))
@@ -787,6 +899,20 @@ TOOLS = [
           "path": {"type": "string", "description": "Full path of the file"},
           "timeout_s": {"type": "number", "description": "Wait this long for loading (default 120)"}},
           "required": ["path"], "additionalProperties": False}}, open_model),
+    ({"name": "search_marketplace",
+      "description": "Search the Cura Marketplace for plugins (read-only): name, version, author, whether UltiMaker "
+                     "verified it, downloads, last update, description, and the installed version if any.",
+      "inputSchema": {"type": "object", "properties": {
+          "query": {"type": "string"}, "limit": {"type": "integer", "description": "Max results (default 10, max 25)"}},
+          "required": ["query"], "additionalProperties": False}}, search_marketplace),
+    ({"name": "install_plugin",
+      "description": "Ask the user to install a Marketplace plugin. Downloads it, checks its checksum, then shows the "
+                     "user an approval card with the details and licence and waits for Install or Decline (up to "
+                     "10 minutes). Only the user's click installs it; Cura loads it after a restart.",
+      "inputSchema": {"type": "object", "properties": {
+          "package_id": {"type": "string", "description": "From search_marketplace"},
+          "reason": {"type": "string", "description": "One sentence on why it's needed, shown to the user"}},
+          "required": ["package_id", "reason"], "additionalProperties": False}}, install_plugin),
     ({"name": "printer_status",
       "description": "Live status of the real printers through Moonraker (read-only): Klipper state, print state, file, "
                      "progress, layer, time printing and estimated time left, temperatures. Optionally one printer, matched "
