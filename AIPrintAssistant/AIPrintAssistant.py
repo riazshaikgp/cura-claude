@@ -1,4 +1,4 @@
-"""Claude Assistant: prompt Claude Code from a panel inside Cura.
+"""AI Print Assistant: prompt Claude Code from a panel inside Cura.
 
 Each prompt runs `claude -p` (Claude Code, non-interactive) with only this plugin's Cura tools enabled: the built-in
 tools (files, shell, web) are switched off, so a prompt in Cura can't reach anything outside Cura. The tools are served
@@ -25,7 +25,7 @@ from . import follow
 from . import settings as plugin_settings
 from .mcp_server import McpServer
 
-PLUGIN_ID = "ClaudeAssistant"
+PLUGIN_ID = "AIPrintAssistant"
 
 SYSTEM_PROMPT = """You are working inside UltiMaker Cura for the user, through the `cura` tools only.
 - Read the printer and plate with get_printer / get_scene before answering questions about them.
@@ -42,7 +42,7 @@ SYSTEM_PROMPT = """You are working inside UltiMaker Cura for the user, through t
   build_design; it renders, saves the .scad and .stl, and loads the part onto the plate (rebuilding the same name
   replaces it). For changes to an existing design use read_design, edit, and build_design with the same name.
   Design for FDM on the active printer: bottom flat on z=0, put the important sizes as named variables at the top,
-  walls at least 3 line widths (about 1.2 mm on the 0.4 mm nozzle, 2.4 mm on the 0.8 mm one), overhangs no more
+  walls at least 3 line widths (about 1.2 mm on a 0.4 mm nozzle; check the nozzle with get_printer), overhangs no more
   than 45 degrees where avoidable, holes about 0.2-0.3 mm larger than the part that goes in, $fn 64-96 for round
   parts. Avoid minkowski() and large hull() chains: OpenSCAD 2021 renders them slowly. After a build, check the
   size from the result and fix any OpenSCAD WARNING before saying it's done. build_design returns iso, front and
@@ -77,8 +77,9 @@ SYSTEM_PROMPT = """You are working inside UltiMaker Cura for the user, through t
   (where a pause or Change at Z lands, an overhang, a thin wall, the first layer).
 - Printing: send_to_printer slices the plate on the active printer and, after the user approves a card, uploads
   and starts it (start=false only uploads). print_control pauses, resumes or cancels, also after approval.
-  switch_printer changes the active printer (the S1 Pro has a 0.4 mm nozzle, the Max 0.8 mm: suggest the Max for
-  big, coarse or fast parts). Check printer_status first: never try to start while a printer is busy.
+  switch_printer changes the active printer; when the user has several, suggest the one whose nozzle and size suit
+  the part (a bigger nozzle for big, coarse or fast parts). Check printer_status first: never try to start while a
+  printer is busy.
 - get_machine_gcode / change_machine_gcode read and change the start/end G-code; the user approves a diff.
   Keep Cura's {placeholders} and make the smallest change that does the job.
 - Per-object: set_object_settings / clear_object_settings (one object's own settings) and add_region (support
@@ -122,7 +123,7 @@ BOSL2_PROMPT = """
   rounded or chamfered shapes (cuboid(..., rounding=), cyl(..., chamfer=)), anchors (anchor=BOTTOM puts a part on
   z=0), and add `include <BOSL2/threading.scad>` for threads, `<BOSL2/screws.scad>` for metric screws, nuts and
   screw holes, `<BOSL2/gears.scad>` for gears, `<BOSL2/hinges.scad>` and `<BOSL2/joiners.scad>` for hinges, snap
-  fits and dovetails. Printed threads and fits need clearance: set $slop (about 0.1-0.15 mm for these printers).
+  fits and dovetails. Printed threads and fits need clearance: set $slop (about 0.1-0.15 mm on most FDM printers).
   It's BOSL2 v2.0.791 on OpenSCAD 2021.01; if a BOSL2 function errors, check its arguments with web search."""
 
 
@@ -130,11 +131,15 @@ def _find_claude() -> Optional[str]:
     found = shutil.which("claude")
     if found:
         return found
-    candidate = os.path.join(os.path.expanduser("~"), ".local", "bin", "claude.exe")
-    return candidate if os.path.exists(candidate) else None
+    home = os.path.expanduser("~")
+    for candidate in (os.path.join(home, ".local", "bin", "claude.exe"), os.path.join(home, ".local", "bin", "claude"),
+                      os.path.join(home, ".claude", "local", "claude")):
+        if os.path.isfile(candidate):
+            return candidate
+    return None
 
 
-class ClaudeAssistant(QObject, Extension):
+class AIPrintAssistant(QObject, Extension):
     busyChanged = pyqtSignal()
     panelVisibleChanged = pyqtSignal()
     _workerDone = pyqtSignal(int)
@@ -142,7 +147,7 @@ class ClaudeAssistant(QObject, Extension):
     def __init__(self, parent=None) -> None:
         QObject.__init__(self, parent)
         Extension.__init__(self)
-        self.setMenuName("Claude Assistant")
+        self.setMenuName("AI Print Assistant")
         self.addMenuItem("Show / hide panel", self.togglePanel)
         self._panel = None
         self._button = None
@@ -185,9 +190,10 @@ class ClaudeAssistant(QObject, Extension):
         cura_tools.show_design = self._show_design
         self._restart_pending = False
         self._approvals = {}  # row -> [threading.Event, answer]
-        prefs.addPreference("claude_assistant/visible", False)
-        prefs.addPreference("claude_assistant/dock_right", True)
-        prefs.addPreference("claude_assistant/width", 420)
+        prefs.addPreference("ai_print_assistant/visible", False)
+        prefs.addPreference("ai_print_assistant/dock_right", True)
+        prefs.addPreference("ai_print_assistant/width", 420)
+        self._migrated = plugin_settings.migrate_old_name()  # before the saved chat is restored
         app.engineCreatedSignal.connect(self._createUi)
         app.applicationShuttingDown.connect(self._shutdown)
 
@@ -198,17 +204,17 @@ class ClaudeAssistant(QObject, Extension):
 
     def _createUi(self) -> None:
         app = CuraApplication.getInstance()
-        self._button = self._qml("ClaudeButton.qml")
+        plugin_settings.drop_old_group()
+        self._button = self._qml("AssistantButton.qml")
         if self._button is not None:
-            app.addAdditionalComponent("saveButton", self._button.findChild(QObject, "claudeAssistantButton"))
+            app.addAdditionalComponent("saveButton", self._button.findChild(QObject, "aiPrintAssistantButton"))
         self._ensurePanel()
         self._restore_state()
 
     # ---- state across Cura restarts -----------------------------------------------------------------------------
     @staticmethod
     def _state_path() -> str:
-        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-        return os.path.join(base, "ClaudeAssistant", "state.json")
+        return plugin_settings.data_dir("state.json")
 
     def _save_state(self, with_plate: bool = True) -> None:
         """Conversation (session id + rows) and, when asked, the plate. Called after each reply and at shutdown."""
@@ -225,7 +231,7 @@ class ClaudeAssistant(QObject, Extension):
                 json.dump(state, f, ensure_ascii=False)
             os.replace(tmp, path)
         except Exception as e:
-            Logger.log("w", f"Claude Assistant: could not save state: {e}")
+            Logger.log("w", f"AI Print Assistant: could not save state: {e}")
 
     def _load_state(self) -> dict:
         try:
@@ -258,6 +264,10 @@ class ClaudeAssistant(QObject, Extension):
                         pass
                 self._add(kind, m.get("text", ""), extra)
             self._session_id = state.get("session_id")
+            if self._migrated:  # Claude Code keeps sessions per folder, and the workspace folder has moved
+                self._session_id = None
+                self._add("status", "This plugin is now called AI Print Assistant. Its settings and history were "
+                                    "kept; Claude starts a new conversation with your next prompt.")
             self.busyChanged.emit()
         plate = state.get("plate") or []
         if plugin_settings.restore_plate() and plate:
@@ -267,7 +277,7 @@ class ClaudeAssistant(QObject, Extension):
                               + ("" if restored == wanted else " Some files have moved or failed to load."))
             self._restore_plate_when_ready(plate, done, tries=90)
         if restarted:
-            prefs.setValue("claude_assistant/visible", True)
+            prefs.setValue("ai_print_assistant/visible", True)
             self.panelVisibleChanged.emit()
             self._add("status", "Cura restarted. The conversation continues.")
         elif self._history:
@@ -291,9 +301,9 @@ class ClaudeAssistant(QObject, Extension):
         main = CuraApplication.getInstance().getMainWindow()
         if main is None:
             return False
-        self._panel = self._qml("ClaudePanel.qml")
+        self._panel = self._qml("AssistantPanel.qml")
         if self._panel is None:
-            Logger.log("e", "Claude Assistant: could not create the panel")
+            Logger.log("e", "AI Print Assistant: could not create the panel")
             return False
         content = main.contentItem()
         self._panel.setProperty("parent", content)  # visual parent: drawn inside Cura's main window
@@ -302,13 +312,13 @@ class ClaudeAssistant(QObject, Extension):
 
     @pyqtProperty(bool, notify=panelVisibleChanged)
     def panelVisible(self) -> bool:
-        return bool(CuraApplication.getInstance().getPreferences().getValue("claude_assistant/visible"))
+        return bool(CuraApplication.getInstance().getPreferences().getValue("ai_print_assistant/visible"))
 
     @panelVisible.setter
     def panelVisible(self, value: bool) -> None:
         if value:
             self._ensurePanel()
-        CuraApplication.getInstance().getPreferences().setValue("claude_assistant/visible", bool(value))
+        CuraApplication.getInstance().getPreferences().setValue("ai_print_assistant/visible", bool(value))
         self.panelVisibleChanged.emit()
 
     # ---- settings (shown in the panel under ⚙) ------------------------------------------------------------------
@@ -352,6 +362,15 @@ class ClaudeAssistant(QObject, Extension):
     @pyqtSlot(str, result=bool)
     def folderExists(self, path: str) -> bool:
         return os.path.isdir(path)
+
+    @pyqtProperty(str, notify=settingsChanged)
+    def userNotes(self) -> str:
+        return plugin_settings.user_notes()
+
+    @userNotes.setter
+    def userNotes(self, value: str) -> None:
+        CuraApplication.getInstance().getPreferences().setValue(plugin_settings.USER_NOTES, str(value or "").strip())
+        self.settingsChanged.emit()
 
     @pyqtProperty(bool, notify=settingsChanged)
     def allowWeb(self) -> bool:
@@ -492,13 +511,13 @@ class ClaudeAssistant(QObject, Extension):
             finally:
                 self._selfTestLine.emit("")
 
-        threading.Thread(target=work, name="ClaudeAssistantSelfTest", daemon=True).start()
+        threading.Thread(target=work, name="AIPrintAssistantSelfTest", daemon=True).start()
 
     @pyqtSlot(str)
     def _onSelfTestLine(self, line: str) -> None:
         if not line:  # end of run
             self._selftest_running = False
-            Logger.log("i", "Claude Assistant self-test: " + " | ".join(self._selftest_lines))
+            Logger.log("i", "AI Print Assistant self-test: " + " | ".join(self._selftest_lines))
         else:
             if self._selftest_lines == ["Running…"]:
                 self._selftest_lines = []
@@ -528,7 +547,7 @@ class ClaudeAssistant(QObject, Extension):
     def _onFollowStatus(self, on: bool, text: str) -> None:
         self._following, self._follow_status = on, text
         if not on and text:
-            Logger.log("i", "Claude Assistant follow print: " + text)
+            Logger.log("i", "AI Print Assistant follow print: " + text)
         self.followChanged.emit()
 
     _openscadProgress = pyqtSignal(str)
@@ -536,6 +555,10 @@ class ClaudeAssistant(QObject, Extension):
     @pyqtProperty(bool, notify=settingsChanged)
     def openscadInstalled(self) -> bool:
         return plugin_settings.openscad_path() is not None
+
+    @pyqtProperty(bool, constant=True)
+    def openscadInstallerAvailable(self) -> bool:
+        return plugin_settings.IS_WINDOWS  # the portable download is a Windows build
 
     @pyqtProperty(bool, notify=settingsChanged)
     def openscadInstalling(self) -> bool:
@@ -560,7 +583,7 @@ class ClaudeAssistant(QObject, Extension):
                 self._openscadInstalled.emit(exe)
             except Exception as e:
                 self._openscadProgress.emit(f"Couldn't install OpenSCAD: {e}")
-        threading.Thread(target=work, name="ClaudeAssistantOpenSCAD", daemon=True).start()
+        threading.Thread(target=work, name="AIPrintAssistantOpenSCAD", daemon=True).start()
 
     _openscadInstalled = pyqtSignal(str)
 
@@ -595,7 +618,7 @@ class ClaudeAssistant(QObject, Extension):
                 self._bosl2Progress.emit(f"Installed BOSL2 {plugin_settings.bosl2_version()} in {dest}")
             except Exception as e:
                 self._bosl2Progress.emit(f"Couldn't install BOSL2: {e}")
-        threading.Thread(target=work, name="ClaudeAssistantBOSL2", daemon=True).start()
+        threading.Thread(target=work, name="AIPrintAssistantBOSL2", daemon=True).start()
 
     @pyqtSlot(str)
     def _setBosl2Progress(self, text: str) -> None:
@@ -606,7 +629,7 @@ class ClaudeAssistant(QObject, Extension):
     def openscadStatus(self) -> str:
         exe = plugin_settings.openscad_path()
         if not exe:
-            return "Not found: design tools are off until this points to openscad.exe"
+            return "Not found: design tools are off until this points to the OpenSCAD program"
         try:
             out = subprocess.run([exe, "--version"], capture_output=True, timeout=15,
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -693,6 +716,9 @@ class ClaudeAssistant(QObject, Extension):
     def _do_restart(self) -> None:
         import sys
         app = CuraApplication.getInstance()
+        if not plugin_settings.IS_WINDOWS:
+            self._add("error", "Restarting Cura from the chat works on Windows only. Please restart Cura yourself.")
+            return
         exe = sys.executable if os.path.basename(sys.executable).lower().startswith("ultimaker-cura") else \
             os.path.join(os.path.dirname(sys.executable), "UltiMaker-Cura.exe")
         if not os.path.isfile(exe):
@@ -716,7 +742,7 @@ class ClaudeAssistant(QObject, Extension):
         except OSError as e:
             self._add("error", f"Can't restart: {e}. Please restart Cura yourself.")
             return
-        Logger.log("i", f"Claude Assistant: restarting Cura, reopening {len(files)} file(s)")
+        Logger.log("i", f"AI Print Assistant: restarting Cura, reopening {len(files)} file(s)")
         app.checkAndExitApplication()
 
     def _decline_pending(self) -> None:
@@ -762,8 +788,7 @@ class ClaudeAssistant(QObject, Extension):
         img = QImage(path)
         if img.isNull():
             raise ValueError("not a picture Cura can read")
-        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-        folder = os.path.join(base, "ClaudeAssistant", "attachments")
+        folder = plugin_settings.data_dir("attachments")
         os.makedirs(folder, exist_ok=True)
         if max(img.width(), img.height()) > 1568:
             img = img.scaled(1568, 1568, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
@@ -816,7 +841,7 @@ class ClaudeAssistant(QObject, Extension):
             finally:
                 self._rebuilding.discard(row)
                 self._change(row, "extra", json.dumps(info))
-        threading.Thread(target=work, name="ClaudeAssistantRebuild", daemon=True).start()
+        threading.Thread(target=work, name="AIPrintAssistantRebuild", daemon=True).start()
 
     @pyqtSlot(int, int)
     def undoReply(self, row: int, snapshot_id: int) -> None:
@@ -887,7 +912,8 @@ class ClaudeAssistant(QObject, Extension):
             return
         claude = _find_claude()
         if not claude:
-            self._add("error", "Claude Code (claude.exe) was not found in PATH or ~/.local/bin.")
+            self._add("error", "Claude Code (claude) was not found in PATH or ~/.local/bin. Install it and sign in "
+                               "with 'claude auth login', then try again.")
             return
         try:
             self._ensure_server()
@@ -903,7 +929,7 @@ class ClaudeAssistant(QObject, Extension):
             self._run_snapshot = self._snapshot_id
         except Exception as e:
             self._run_snapshot = 0
-            Logger.log("w", f"Claude Assistant: couldn't take a snapshot before the prompt: {e}")
+            Logger.log("w", f"AI Print Assistant: couldn't take a snapshot before the prompt: {e}")
         self._run_ended_row = False
         self._add("user", prompt)
         content = []
@@ -938,7 +964,7 @@ class ClaudeAssistant(QObject, Extension):
             cmd += ["--effort", plugin_settings.effort()]
         if self._session_id:
             cmd += ["--resume", self._session_id]
-        threading.Thread(target=self._run, args=(cmd, workdir, message), name="ClaudeAssistantRun", daemon=True).start()
+        threading.Thread(target=self._run, args=(cmd, workdir, message), name="AIPrintAssistantRun", daemon=True).start()
 
     # ---- Claude Code run (worker thread) ------------------------------------------------------------------------
     def _run(self, cmd, workdir, message: str) -> None:
@@ -1110,18 +1136,24 @@ class ClaudeAssistant(QObject, Extension):
     def _ensure_server(self) -> None:
         if self._server is None:
             self._server = McpServer(cura_tools.TOOL_DEFS, cura_tools.call_tool,
-                                     lambda msg: Logger.log("w", f"Claude Assistant: {msg}"))
+                                     lambda msg: Logger.log("w", f"AI Print Assistant: {msg}"))
             self._server.start()
-            Logger.log("i", f"Claude Assistant: tool server on 127.0.0.1:{self._server.port}")
+            Logger.log("i", f"AI Print Assistant: tool server on 127.0.0.1:{self._server.port}")
 
     def _ensure_workdir(self) -> str:
-        """Claude Code runs in its own folder, whose CLAUDE.md describes this setup and the user's printers."""
-        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-        workdir = os.path.join(base, "ClaudeAssistant", "workspace")
+        """Claude Code runs in its own folder, whose CLAUDE.md describes how it works inside Cura."""
+        workdir = plugin_settings.data_dir("workspace")
         os.makedirs(workdir, exist_ok=True)
         src = os.path.join(PluginRegistry.getInstance().getPluginPath(PLUGIN_ID), "workspace_CLAUDE.md")
+        text = ""
         if os.path.exists(src):
-            shutil.copyfile(src, os.path.join(workdir, "CLAUDE.md"))
+            with open(src, encoding="utf-8") as f:
+                text = f.read()
+        notes = plugin_settings.user_notes()
+        if notes:  # the user's own notes (Settings), kept in their Cura preferences, never in the plugin
+            text = text.rstrip() + "\n\n## Notes from the user\n\n" + notes + "\n"
+        with open(os.path.join(workdir, "CLAUDE.md"), "w", encoding="utf-8") as f:
+            f.write(text)
         return workdir
 
     def _shutdown(self) -> None:

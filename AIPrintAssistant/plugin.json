@@ -1,0 +1,11 @@
+{
+    "name": "AI Print Assistant",
+    "author": "Riaz Shaik",
+    "version": "1.0.0",
+    "description": "An AI chat panel for Cura, powered by Anthropic's Claude through Claude Code. Ask it to set up and slice prints, change settings, design parts in OpenSCAD, use Post Processing scripts and print on Klipper printers through Moonraker. Needs Claude Code installed and signed in: your prompts, Cura settings and plate pictures are sent to Anthropic through it. Unofficial: not made by or affiliated with Anthropic or UltiMaker.",
+    "api": 8,
+    "supported_sdk_versions": [
+        "8.11.0"
+    ],
+    "i18n-catalog": "cura"
+}

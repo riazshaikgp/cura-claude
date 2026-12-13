@@ -1,0 +1,53 @@
+# Changelog
+
+## 1.0.0
+
+First Marketplace release.
+
+- New name: AI Print Assistant (was Claude Assistant), package id `AIPrintAssistant`. Settings, chat history and
+  the data folder from the old name are taken over on first start.
+
+- Notes for Claude (Settings): your own description of your printers, materials and habits, kept in your Cura
+  preferences and given to Claude with every prompt.
+- Works on macOS and Linux as well as Windows. The plugin keeps its data in the usual per-user folder for each
+  system, and finds OpenSCAD in the usual places. Restarting Cura from the chat and the OpenSCAD installer are
+  Windows only.
+- Claude's instructions no longer assume a particular printer: it reads your printers from Cura.
+
+## 0.5.0
+
+- Follow print: the Preview layer slider follows the layer the active printer is printing, when the plate matches
+  the print.
+
+## 0.4.1
+
+- `show_layer`: Claude can open Preview at a layer number or height.
+
+## 0.4.0
+
+- Post Processing scripts: Claude can list, add, change, reorder and remove them. Deprecated scripts are marked.
+- Files sent to the printer get the same G-code changes as a save from Cura: Post Processing, Arc Welder and Klipper
+  Settings.
+- `list_plugins`, `open_plugin_window`, `auto_slicing`.
+- Anti-warping tabs (`add_tabs`).
+- Slicing waits for an automatic slice that's already running.
+
+## 0.3.0
+
+- Undo this reply: puts the plate and settings back to before a prompt.
+- `check_model`: mesh problems, wall thickness, and automatic orientation by support needed.
+- Self-test steps for these.
+
+## 0.2.x
+
+- Install OpenSCAD (Windows, portable zip, SHA-256 checked) and BOSL2 from Settings.
+- `.curapackage` build.
+
+## 0.1
+
+- Chat panel docked in Cura with streamed replies, thinking and tool calls; model and effort pickers; picture
+  attachments; usage per reply.
+- Tools for the plate, settings, profiles, slicing, per-object settings and regions, slice comparison, OpenSCAD
+  designs with sliders, calibration towers, Moonraker printing with approval cards, start/end G-code with approval,
+  Marketplace search and install with approval, and restarting Cura.
+- The conversation and plate are kept across Cura restarts. Self-test in Settings.

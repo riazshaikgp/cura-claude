@@ -18,7 +18,7 @@ app = QGuiApplication(sys.argv[:1])
 engine = QQmlEngine()
 engine.addImportPath(os.path.join(CURA, "UM", "Qt", "qml"))
 bad = 0
-for path in sorted(glob.glob(os.path.join(os.path.dirname(__file__), "..", "ClaudeAssistant", "*.qml"))):
+for path in sorted(glob.glob(os.path.join(os.path.dirname(__file__), "..", "AIPrintAssistant", "*.qml"))):
     component = QQmlComponent(engine, QUrl.fromLocalFile(os.path.abspath(path)))
     errors = [e.toString() for e in component.errors() if 'module "Cura" is not installed' not in e.toString()]
     print(("FAIL " if errors else "ok   ") + os.path.basename(path))

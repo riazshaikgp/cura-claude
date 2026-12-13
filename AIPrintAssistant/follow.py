@@ -102,7 +102,7 @@ class Follower:
         if self.running:
             return
         self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="ClaudeAssistantFollow", daemon=True)
+        self._thread = threading.Thread(target=self._run, name="AIPrintAssistantFollow", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:

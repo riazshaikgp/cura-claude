@@ -14,9 +14,9 @@ from . import cura_tools as t
 from . import follow
 from . import settings as plugin_settings
 
-TEST_NAME = "claude_selftest"
+TEST_NAME = "print_assistant_selftest"
 # A "T": a stem with a wider plate on top. As built the plate overhangs, so the best orientation is upside down.
-TEST_SCAD = """// Claude Assistant self-test part (deleted after the test)
+TEST_SCAD = """// AI Print Assistant self-test part (deleted after the test)
 size = 20; // [10:1:40] Size
 difference() {
     union() {

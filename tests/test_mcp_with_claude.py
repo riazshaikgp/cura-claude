@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "ClaudeAssistant"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "AIPrintAssistant"))
 from mcp_server import McpServer  # noqa: E402
 
 calls = []

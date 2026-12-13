@@ -1,25 +1,35 @@
-# Claude Assistant for Cura
+# AI Print Assistant for Cura
 
-A Cura 5.11 plugin that puts a "Claude" chat panel inside Cura's main window. Claude Code (`claude -p`) runs behind it
-with only this plugin's Cura tools: it can read and change the plate and settings, slice, design parts in OpenSCAD,
+An unofficial Cura 5.11 plugin that puts an AI chat panel inside Cura's main window. Anthropic's Claude answers,
+through Claude Code (`claude -p`), with only this plugin's Cura tools: it can read and change the plate and settings, slice, design parts in OpenSCAD,
 drive Cura's other plugins, and print through Moonraker. Claude Code's built-in tools (files, shell) are switched off;
 the Cura tools are served by an MCP server inside the plugin on 127.0.0.1 (random port, per-session bearer token).
 
+Not made by or affiliated with Anthropic or UltiMaker. Licensed under the LGPLv3 (`AIPrintAssistant/LICENSE`, with the
+GPLv3 it builds on in `AIPrintAssistant/COPYING`).
+
+**Your data:** Claude runs through your own Claude Code sign-in. Your prompts, attached pictures, and what the tools
+return (Cura settings, plate pictures, printer status, design files) go to Anthropic as part of the conversation. The
+plugin itself sends nothing anywhere else. It contacts only your own printers' Moonraker, the UltiMaker Marketplace
+when Claude searches it, and the download sites of the OpenSCAD and BOSL2 installers when you press their buttons.
+
 ## Requirements
 
-- Windows, UltiMaker Cura 5.11.
+- UltiMaker Cura 5.11. Made and tested on Windows. On macOS and Linux everything except restarting Cura from the
+  chat and the OpenSCAD installer should work, but it hasn't been tested there.
 - Claude Code on the command line, signed in (`claude auth login`).
 - Optional: OpenSCAD 2021.01 for designs (Settings can install it), BOSL2 (Settings can install it), Klipper printers
   with Moonraker set up in Cura's MoonrakerConnection plugin for printing and Follow print.
 
 ## Install
 
-- With Cura closed: `powershell -ExecutionPolicy Bypass -File install.ps1` copies `ClaudeAssistant/` to
-  `%APPDATA%\cura\5.11\plugins\ClaudeAssistant\ClaudeAssistant`.
-- Or build `dist\ClaudeAssistant-<version>.curapackage` with `uv run --python 3.12 python build_package.py` and drag
+- From the UltiMaker Marketplace in Cura, once it's published there.
+- With Cura closed: `powershell -ExecutionPolicy Bypass -File install.ps1` copies `AIPrintAssistant/` to
+  `%APPDATA%\cura\5.11\plugins\AIPrintAssistant\AIPrintAssistant`.
+- Or build `dist\AIPrintAssistant-<version>.curapackage` with `uv run --python 3.12 python build_package.py` and drag
   it onto Cura's window; Cura installs it (replacing an `install.ps1` copy) when it restarts.
 
-Open the panel with the "Claude" button next to Slice, or Extensions → Claude Assistant → Show / hide panel. It docks
+Open the panel with the "AI Assistant" button next to Slice, or Extensions → AI Print Assistant → Show / hide panel. It docks
 to the left or right edge and can be resized.
 
 ## The panel
@@ -46,20 +56,22 @@ to the left or right edge and can be resized.
 - **Approval cards:** anything that starts a print, pauses / resumes / cancels one, changes start/end G-code,
   installs a plugin or restarts Cura waits for the user's click on a card in the chat.
 - **Across Cura restarts** the conversation and the plate (each object's file, position, orientation, scale) come
-  back (`%LOCALAPPDATA%\ClaudeAssistant\state.json`, saved after every reply and when Cura closes). Both can be
+  back (`state.json` in the plugin's data folder, saved after every reply and when Cura closes). Both can be
   switched off in Settings. Objects made inside Cura and per-object settings aren't kept.
 
 ## Settings (panel → ⚙ Settings)
 
-Stored in cura.cfg under `[claude_assistant]`:
+Stored in cura.cfg under `[ai_print_assistant]`:
 
+- **Notes for Claude:** anything Claude should know about your setup (printers, nozzles, materials, habits). Kept
+  in your Cura preferences and added to Claude's instructions from the next prompt.
 - Model folders searched by `find_models`, and the designs folder for OpenSCAD designs.
 - Web search (Claude Code's WebSearch / WebFetch, on by default), thinking shown or hidden, and whether the chat and
   plate come back after a restart.
-- **OpenSCAD:** found automatically in Program Files, or set by hand. "Install OpenSCAD 2021.01" (shown when it isn't
-  found) downloads the portable zip from files.openscad.org, checks it against the SHA-256 fixed in
-  `settings.OPENSCAD_PORTABLE`, unpacks it into `%LOCALAPPDATA%\ClaudeAssistant\openscad` (no installer or
-  administrator rights) and uses it.
+- **OpenSCAD:** found automatically (PATH, Program Files, /Applications, /usr/bin…), or set by hand. On Windows,
+  "Install OpenSCAD 2021.01" (shown when it isn't found) downloads the portable zip from files.openscad.org, checks it against the SHA-256 fixed in
+  `settings.OPENSCAD_PORTABLE`, unpacks it into the plugin's data folder (no installer or administrator rights) and
+  uses it.
 - **BOSL2:** when it's in OpenSCAD's user library folder, Claude is told to use it (rounding, threads, screws, gears,
   hinges, snap fits). "Install BOSL2" downloads the latest GitHub release and installs its top-level .scad files,
   LICENSE and README into the library path from `openscad --info`. Its authors call it beta.
@@ -101,7 +113,7 @@ outer footprint, or at given positions; Cura's Remove Mesh Intersection keeps th
 `send_to_printer` (slices, writes G-code with Cura's own writer and uploads it to the active printer; starting needs a
 Start print card and is refused while the printer is busy; `start=false` only uploads), `print_control` (pause,
 resume or cancel, each approved), `switch_printer`, `get_machine_gcode` and `change_machine_gcode` (start/end G-code;
-the user approves a diff and the old text is kept in `%LOCALAPPDATA%\ClaudeAssistant\gcode-backups`).
+the user approves a diff and the old text is kept in the data folder's `gcode-backups`).
 
 **Other plugins:** `get_post_processing` / `set_post_processing` add, change, remove, reorder or clear Cura's
 Post Processing scripts (Pause at Height, Filament Change, Change / Tweak at Z, Time Lapse, Display Info on LCD, ...)
@@ -117,20 +129,31 @@ automatic slicing (the switch Pause Backend toggles).
 
 **Cura itself:** `search_marketplace`, `install_plugin` (downloads and MD5-checks the package, then an Install /
 Decline card with the licence: only the user's click installs it; Cura loads it after a restart), `restart_cura`
-(Restart now / Not now card; Cura closes through its own exit checks when the reply ends, a hidden PowerShell helper
-starts it again with the plate's files, and the conversation resumes).
+(Windows only; Restart now / Not now card; Cura closes through its own exit checks when the reply ends, a hidden
+PowerShell helper starts it again with the plate's files, and the conversation resumes).
 
 ## Files
 
-- `ClaudeAssistant/`: the plugin. `cura_tools.py` holds the tools, `ClaudeAssistant.py` the panel's logic and
-  Claude Code runs, `ClaudePanel.qml` the panel, `follow.py` Follow print, `selftest.py` the self-test,
+- `AIPrintAssistant/`: the plugin. `cura_tools.py` holds the tools, `AIPrintAssistant.py` the panel's logic and
+  Claude Code runs, `AssistantPanel.qml` the panel, `follow.py` Follow print, `selftest.py` the self-test,
   `mesh_check.py` the model check, `mcp_server.py` the tool server, `settings.py` the settings and installers.
-- `ClaudeAssistant/workspace_CLAUDE.md` is copied to `%LOCALAPPDATA%\ClaudeAssistant\workspace\CLAUDE.md`, the folder
-  Claude Code runs in. It describes this setup's printers; edit it for other printers.
-- `%LOCALAPPDATA%\ClaudeAssistant\` also holds `state.json`, attached pictures (`attachments`), plate pictures
-  (`views`), start/end G-code backups and the portable OpenSCAD.
+- The plugin's data folder is `%LOCALAPPDATA%\AIPrintAssistant` on Windows, `~/Library/Application
+  Support/AIPrintAssistant` on macOS and `~/.local/share/AIPrintAssistant` on Linux. It holds `state.json`, attached
+  pictures (`attachments`), plate pictures (`views`), start/end G-code backups (`gcode-backups`), the portable
+  OpenSCAD, and `workspace`, the folder Claude Code runs in.
+- `AIPrintAssistant/workspace_CLAUDE.md` becomes `workspace/CLAUDE.md`, with your Notes for Claude added at the end.
+- `AIPrintAssistant/CHANGELOG.md` lists the changes in each version.
+- Before 1.0.0 the plugin was called Claude Assistant (`ClaudeAssistant`). On its first start under the new name it
+  takes over the old `[claude_assistant]` settings and the old data folder, fixes paths that pointed into it, and
+  starts a new Claude conversation (the old chat stays visible). `install.ps1` removes the old plugin folder and the
+  old package's entry in Cura's `packages.json`, keeping a backup.
 
 ## Development
+
+- `uv run --python 3.12 python build_package.py` builds `dist/AIPrintAssistant-<version>.curapackage` and
+  `dist/AIPrintAssistant-<version>-source.zip` (the Marketplace upload). It first checks the plugin's files for IP
+  addresses and Windows user-folder paths, and stops if it finds any. `MARKETPLACE.md` has the listing text and
+  submission notes.
 
 - `uv run --python 3.12 --with "PyQt6==6.6.1" --with "PyQt6-Qt6==6.6.1" python tests/check_qml.py` parses the QML
   with the Qt version Cura 5.11 ships.

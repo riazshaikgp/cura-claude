@@ -1,4 +1,4 @@
-// Claude Assistant: a panel docked inside Cura's main window, on the left or right edge, below the stage bar.
+// AI Print Assistant: a panel docked inside Cura's main window, on the left or right edge, below the stage bar.
 // The plugin parents it into the main window's content item; width and side are kept in Cura's preferences.
 import QtQuick 2.15
 import QtQuick.Controls 2.15
@@ -11,10 +11,10 @@ import Cura 1.0 as Cura
 Rectangle
 {
     id: panel
-    objectName: "claudeAssistantPanel"
+    objectName: "aiPrintAssistantPanel"
 
     property bool showSettings: false
-    property bool dockRight: UM.Preferences.getValue("claude_assistant/dock_right")
+    property bool dockRight: UM.Preferences.getValue("ai_print_assistant/dock_right")
     property int margin: UM.Theme.getSize("default_margin").width
     // Room for Cura's own controls: the tool bar on the left, the slice panel / object list at the bottom.
     property int leftReserve: UM.Theme.getSize("button").width + 3 * margin
@@ -24,7 +24,7 @@ Rectangle
     visible: manager.panelVisible
     z: 5
     width: Math.max(300 * screenScaleFactor,
-                    Math.min(Number(UM.Preferences.getValue("claude_assistant/width")) * screenScaleFactor,
+                    Math.min(Number(UM.Preferences.getValue("ai_print_assistant/width")) * screenScaleFactor,
                              parent ? parent.width * 0.6 : 600))
     x: !parent ? 0 : (dockRight ? parent.width - width - margin : leftReserve)
     y: topReserve
@@ -81,7 +81,7 @@ Rectangle
             if (!pressed) return
             var dx = mapToItem(null, mouse.x, 0).x - startX
             var w = Math.round((panel.dockRight ? startW - dx : startW + dx) / screenScaleFactor)
-            UM.Preferences.setValue("claude_assistant/width", Math.max(300, Math.min(w, 1200)))
+            UM.Preferences.setValue("ai_print_assistant/width", Math.max(300, Math.min(w, 1200)))
         }
     }
     Connections
@@ -89,13 +89,13 @@ Rectangle
         target: UM.Preferences
         function onPreferenceChanged(preference)
         {
-            if (preference === "claude_assistant/width")
+            if (preference === "ai_print_assistant/width")
                 panel.width = Qt.binding(function() {
                     return Math.max(300 * screenScaleFactor,
-                                    Math.min(Number(UM.Preferences.getValue("claude_assistant/width")) * screenScaleFactor,
+                                    Math.min(Number(UM.Preferences.getValue("ai_print_assistant/width")) * screenScaleFactor,
                                              panel.parent ? panel.parent.width * 0.6 : 600)) })
-            else if (preference === "claude_assistant/dock_right")
-                panel.dockRight = UM.Preferences.getValue("claude_assistant/dock_right")
+            else if (preference === "ai_print_assistant/dock_right")
+                panel.dockRight = UM.Preferences.getValue("ai_print_assistant/dock_right")
         }
     }
 
@@ -111,13 +111,13 @@ Rectangle
             UM.Label
             {
                 Layout.fillWidth: true
-                text: "Claude"
+                text: "AI Print Assistant"
                 font: UM.Theme.getFont("medium_bold")
             }
             Cura.TertiaryButton
             {
                 text: panel.dockRight ? "◀ Dock left" : "Dock right ▶"
-                onClicked: UM.Preferences.setValue("claude_assistant/dock_right", !panel.dockRight)
+                onClicked: UM.Preferences.setValue("ai_print_assistant/dock_right", !panel.dockRight)
             }
             Cura.TertiaryButton
             {
@@ -271,6 +271,44 @@ Rectangle
                     color: UM.Theme.getColor("text_inactive")
                 }
 
+                UM.Label { text: "Notes for Claude"; font: UM.Theme.getFont("default_bold") }
+                UM.Label
+                {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: "Anything Claude should know about your setup: your printers and nozzles, materials you use, how you like parts designed. Kept in your Cura preferences; used from the next prompt."
+                    color: UM.Theme.getColor("text_inactive")
+                }
+                Rectangle
+                {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 110 * screenScaleFactor
+                    color: UM.Theme.getColor("setting_control")
+                    border.color: notesField.activeFocus ? UM.Theme.getColor("text_field_border_active")
+                                                         : UM.Theme.getColor("setting_control_border")
+                    border.width: UM.Theme.getSize("default_lining").width
+                    radius: UM.Theme.getSize("setting_control_radius").width
+                    ScrollView
+                    {
+                        anchors.fill: parent
+                        clip: true
+                        TextArea
+                        {
+                            id: notesField
+                            text: manager.userNotes
+                            placeholderText: "e.g. My Prusa MK4 has a 0.6 mm nozzle; I mostly print PETG."
+                            placeholderTextColor: UM.Theme.getColor("text_inactive")
+                            wrapMode: TextEdit.Wrap
+                            selectByMouse: true
+                            font: UM.Theme.getFont("default")
+                            color: UM.Theme.getColor("setting_control_text")
+                            selectionColor: UM.Theme.getColor("text_selection")
+                            background: null
+                            onActiveFocusChanged: if (!activeFocus && text !== manager.userNotes) manager.userNotes = text
+                        }
+                    }
+                }
+
                 UM.Label { text: "Web"; font: UM.Theme.getFont("default_bold") }
                 UM.CheckBox
                 {
@@ -349,7 +387,7 @@ Rectangle
                 }
                 Cura.SecondaryButton
                 {
-                    visible: !manager.openscadInstalled || manager.openscadInstalling
+                    visible: manager.openscadInstallerAvailable && (!manager.openscadInstalled || manager.openscadInstalling)
                     enabled: !manager.openscadInstalling
                     text: manager.openscadInstalling ? "Installing…" : "Install OpenSCAD " + manager.openscadPortableVersion
                     tooltip: "Downloads the portable OpenSCAD from openscad.org, checks its checksum and unpacks it into the plugin's own folder (no administrator rights needed)"

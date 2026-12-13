@@ -358,8 +358,7 @@ CAMERA_VIEWS = {"iso": ("3d", 0), "front": ("home", 0), "top": ("y", 90), "left"
 
 
 def _views_folder() -> str:
-    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    folder = os.path.join(base, "ClaudeAssistant", "views")
+    folder = plugin_settings.data_dir("views")
     os.makedirs(folder, exist_ok=True)
     for f in sorted(os.listdir(folder))[:-60]:  # keep the last 60 pictures
         try:
@@ -785,7 +784,7 @@ def apply_calibration(gcode: str, plan: Dict[str, Any]) -> (str, List[str]):
         if started:
             word = stripped.split(" ", 1)[0].upper()
             if word in spec["drop"]:
-                out.append("; " + line + "  ; removed by Claude Assistant (calibration tower)")
+                out.append("; " + line + "  ; removed by AI Print Assistant (calibration tower)")
                 continue
             if word in ("G0", "G1"):
                 m = re.search(r"\bZ(-?\d+(?:\.\d+)?)", stripped)
@@ -1096,8 +1095,7 @@ def change_machine_gcode(args: Dict[str, Any]) -> Dict[str, Any]:
         if request_approval else None
     if not answer:
         return {"status": "the user didn't approve; not changed"}
-    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    folder = os.path.join(base, "ClaudeAssistant", "gcode-backups")
+    folder = plugin_settings.data_dir("gcode-backups")
     os.makedirs(folder, exist_ok=True)
     backup = os.path.join(folder, f"{re.sub(r'[^A-Za-z0-9]+', '_', printer)}_{which}_{time.strftime('%Y%m%d-%H%M%S')}.gcode")
     with open(backup, "w", encoding="utf-8") as f:
@@ -1651,7 +1649,7 @@ def _marketplace_url() -> str:
 
 
 def _http_json(url: str) -> Dict[str, Any]:
-    req = urllib.request.Request(url, headers={"User-Agent": "Cura-ClaudeAssistant"})
+    req = urllib.request.Request(url, headers={"User-Agent": "Cura-AIPrintAssistant"})
     with urllib.request.urlopen(req, timeout=20) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
@@ -1689,7 +1687,7 @@ def _download_package(url: str) -> bytes:
     last = None
     for attempt in range(6):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Cura-ClaudeAssistant"})
+            req = urllib.request.Request(url, headers={"User-Agent": "Cura-AIPrintAssistant"})
             with urllib.request.urlopen(req, timeout=120) as resp:
                 return resp.read()
         except urllib.error.HTTPError as e:
@@ -1768,6 +1766,8 @@ schedule_restart: Optional[Callable[[], None]] = None
 
 
 def restart_cura(args: Dict[str, Any]) -> Dict[str, Any]:
+    if not plugin_settings.IS_WINDOWS:
+        raise RuntimeError("restarting Cura from the chat works on Windows only; ask the user to restart Cura")
     if request_approval is None or schedule_restart is None:
         raise RuntimeError("restarting needs the Claude panel open in Cura")
     files = on_main(plate_files)
@@ -1985,7 +1985,7 @@ def send_to_printer(args: Dict[str, Any]) -> Dict[str, Any]:
             approved="Starting the print.", declined="Not printed.")) if request_approval else None
         if not answer:
             return {"printer": name, "status": "the user didn't approve starting the print; nothing was sent"}
-    boundary = "----ClaudeAssistant" + os.urandom(8).hex()
+    boundary = "----AIPrintAssistant" + os.urandom(8).hex()
     parts = []
     for field, value in (("root", "gcodes"), ("print", "true" if start else "false")):
         parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"\r\n\r\n{value}\r\n'.encode())
@@ -2100,11 +2100,11 @@ def _ClaudeOutput():
     """A stand-in output device for plugins listening to writeStarted (they read its type and id at most)."""
     from UM.OutputDevice.OutputDevice import OutputDevice
 
-    class ClaudeAssistantOutput(OutputDevice):
+    class AIPrintAssistantOutput(OutputDevice):
         def requestWrite(self, *args, **kwargs):
-            raise NotImplementedError("Claude Assistant writes G-code itself")
-    device = ClaudeAssistantOutput("claude_assistant")
-    device.setName("Claude Assistant")
+            raise NotImplementedError("AI Print Assistant writes G-code itself")
+    device = AIPrintAssistantOutput("ai_print_assistant")
+    device.setName("AI Print Assistant")
     return device
 
 
@@ -2331,7 +2331,7 @@ def list_plugins(_args: Dict[str, Any]) -> Dict[str, Any]:
         gs = _stacks()[0]
         plugins = []
         for pid in sorted(reg.getInstalledPlugins()):
-            if pid == "ClaudeAssistant" or (reg.isBundledPlugin(pid) and pid != "PostProcessingPlugin"):
+            if pid == "AIPrintAssistant" or (reg.isBundledPlugin(pid) and pid != "PostProcessingPlugin"):
                 continue
             meta = reg.getMetaData(pid).get("plugin", {})
             path = reg.getPluginPath(pid)
@@ -2807,19 +2807,19 @@ TOOLS = [
     ({"name": "print_control",
       "description": "Pause, resume or cancel the print on a printer. The user approves each in the chat first.",
       "inputSchema": {"type": "object", "properties": {
-          "printer": {"type": "string", "description": "Part of the printer's name or host, e.g. 'e3s1pro'"},
+          "printer": {"type": "string", "description": "Part of the printer's Cura name or host name"},
           "action": {"type": "string", "enum": ["pause", "resume", "cancel"]},
           "reason": {"type": "string"}},
           "required": ["printer", "action"], "additionalProperties": False}}, print_control),
     ({"name": "switch_printer",
-      "description": "Make another printer set up in Cura the active one (e.g. to slice on the Ender-3 Max's 0.8 mm "
+      "description": "Make another printer set up in Cura the active one (e.g. to slice for a printer with a bigger "
                      "nozzle). The plate stays; settings follow that printer's profile.",
       "inputSchema": {"type": "object", "properties": {"printer": {"type": "string"}},
                       "required": ["printer"], "additionalProperties": False}}, switch_printer),
     ({"name": "printer_status",
       "description": "Live status of the real printers through Moonraker (read-only): Klipper state, print state, file, "
                      "progress, layer, time printing and estimated time left, temperatures. Optionally one printer, matched "
-                     "by Cura name or host name (e.g. 'e3s1pro', 'max').",
+                     "by part of its Cura name or host name.",
       "inputSchema": {"type": "object", "properties": {
           "printer": {"type": "string", "description": "Part of the printer's Cura name or host name; empty = all"}},
           "additionalProperties": False}}, printer_status),

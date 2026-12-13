@@ -23,7 +23,7 @@ class McpServer:
         self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self._httpd.daemon_threads = True
         self.port = self._httpd.server_address[1]
-        self._thread = threading.Thread(target=self._httpd.serve_forever, name="ClaudeAssistantMCP", daemon=True)
+        self._thread = threading.Thread(target=self._httpd.serve_forever, name="AIPrintAssistantMCP", daemon=True)
 
     @property
     def url(self) -> str:
