@@ -51,3 +51,7 @@ slider rebuilds the part without Claude, and Claude is told on the next prompt.
 Pictures can be attached (📎 or drag onto the panel); they are sent with the prompt through Claude Code's
 stream-json input (scaled to 1568 px, kept in `%LOCALAPPDATA%\ClaudeAssistant\attachments`).
 Each reply ends with its time, tokens and estimated API cost (on a subscription this is an estimate, not a charge).
+
+BOSL2 (optional; v2.0.791 installed 2026-12-13 at the user's request although its README calls it beta) lives in
+`%USERPROFILE%\OneDrive\Documents\OpenSCAD\libraries\BOSL2` (only the top-level .scad files, LICENSE and README from
+the release archive). When it is found, Claude is told to use it (rounding, threads, screws, gears, hinges, snap fits).

@@ -85,6 +85,15 @@ SYSTEM_PROMPT = """You are working inside UltiMaker Cura for the user, through t
 - Lengths are mm, temperatures °C, speeds mm/s. Keep answers short; the user reads them in a small panel."""
 
 
+BOSL2_PROMPT = """
+- The BOSL2 library is installed for OpenSCAD: start designs with `include <BOSL2/std.scad>` and use it for
+  rounded or chamfered shapes (cuboid(..., rounding=), cyl(..., chamfer=)), anchors (anchor=BOTTOM puts a part on
+  z=0), and add `include <BOSL2/threading.scad>` for threads, `<BOSL2/screws.scad>` for metric screws, nuts and
+  screw holes, `<BOSL2/gears.scad>` for gears, `<BOSL2/hinges.scad>` and `<BOSL2/joiners.scad>` for hinges, snap
+  fits and dovetails. Printed threads and fits need clearance: set $slop (about 0.1-0.15 mm for these printers).
+  It's BOSL2 v2.0.791 on OpenSCAD 2021.01; if a BOSL2 function errors, check its arguments with web search."""
+
+
 def _find_claude() -> Optional[str]:
     found = shutil.which("claude")
     if found:
@@ -368,6 +377,11 @@ class ClaudeAssistant(QObject, Extension):
     @openscadPath.setter
     def openscadPath(self, value: str) -> None:
         self._setPref(plugin_settings.OPENSCAD_PATH, value)
+
+    @pyqtProperty(str, notify=settingsChanged)
+    def bosl2Status(self) -> str:
+        folder = plugin_settings.bosl2_folder()
+        return f"BOSL2 library: found in {folder}" if folder else "BOSL2 library: not installed (optional)"
 
     @pyqtProperty(str, notify=settingsChanged)
     def openscadStatus(self) -> str:
@@ -665,7 +679,7 @@ class ClaudeAssistant(QObject, Extension):
                "--thinking-display", "summarized" if plugin_settings.show_thinking() else "omitted",
                "--mcp-config", mcp_config, "--strict-mcp-config",
                "--tools", web_tools, "--allowedTools", ",".join(["mcp__cura"] + ([web_tools] if web_tools else [])),
-               "--append-system-prompt", SYSTEM_PROMPT]
+               "--append-system-prompt", SYSTEM_PROMPT + (BOSL2_PROMPT if plugin_settings.bosl2_folder() else "")]
         if plugin_settings.model():
             cmd += ["--model", plugin_settings.model()]
         if self._session_id:

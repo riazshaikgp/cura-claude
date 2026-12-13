@@ -105,6 +105,19 @@ def model() -> str:
     return value if value in [v for v, _ in MODEL_OPTIONS] else ""
 
 
+def bosl2_folder() -> Optional[str]:
+    """BOSL2 in one of OpenSCAD's library folders (OPENSCADPATH, or Documents\\OpenSCAD\\libraries, also under
+    OneDrive when Documents is redirected there)."""
+    home = os.path.expanduser("~")
+    candidates = [p for p in os.environ.get("OPENSCADPATH", "").split(os.pathsep) if p]
+    candidates += [os.path.join(home, "OneDrive", "Documents", "OpenSCAD", "libraries"),
+                   os.path.join(home, "Documents", "OpenSCAD", "libraries")]
+    for base in candidates:
+        if os.path.isfile(os.path.join(base, "BOSL2", "std.scad")):
+            return os.path.join(base, "BOSL2")
+    return None
+
+
 def openscad_path() -> Optional[str]:
     """The OpenSCAD executable to run, preferring the console build (openscad.com) next to openscad.exe."""
     path = _clean(str(_prefs().getValue(OPENSCAD_PATH) or ""))

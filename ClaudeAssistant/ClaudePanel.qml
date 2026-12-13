@@ -313,6 +313,13 @@ Rectangle
                     text: manager.openscadStatus
                     color: UM.Theme.getColor("text_inactive")
                 }
+                UM.Label
+                {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: manager.bosl2Status
+                    color: UM.Theme.getColor("text_inactive")
+                }
             }
         }
 
