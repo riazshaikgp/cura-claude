@@ -138,6 +138,9 @@ def _snapshot_round_trip(part: str) -> str:
         if a != b:
             raise RuntimeError(f"{label} differ after the restore: {result['done']}")
     return "; ".join(result["done"])
+
+
+def _change_and_undo() -> str:
     key = "infill_sparse_density"
     original = t.get_settings({"keys": [key]})[key]["value"]
     t.set_settings({"changes": {key: float(original) + 1}})
