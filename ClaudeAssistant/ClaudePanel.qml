@@ -44,6 +44,27 @@ Rectangle
         onWheel: function(wheel) { wheel.accepted = true }
     }
 
+    // Drop pictures anywhere on the panel to attach them.
+    DropArea
+    {
+        anchors.fill: parent
+        keys: ["text/uri-list"]
+        onDropped: function(drop)
+        {
+            if (!drop.hasUrls) return
+            for (var i = 0; i < drop.urls.length; i++) manager.addAttachment(drop.urls[i].toString())
+            drop.acceptProposedAction()
+        }
+        Rectangle
+        {
+            anchors.fill: parent
+            visible: parent.containsDrag
+            color: "transparent"; radius: panel.radius
+            border.width: 3; border.color: UM.Theme.getColor("primary")
+            z: 100
+        }
+    }
+
     // Drag the inner edge to resize.
     MouseArea
     {
@@ -295,6 +316,14 @@ Rectangle
             }
         }
 
+        FileDialog
+        {
+            id: attachDialog
+            title: "Attach pictures"
+            fileMode: FileDialog.OpenFiles
+            nameFilters: ["Pictures (*.png *.jpg *.jpeg *.webp *.gif *.bmp)"]
+            onAccepted: for (var i = 0; i < selectedFiles.length; i++) manager.addAttachment(selectedFiles[i].toString())
+        }
         FolderDialog
         {
             id: modelFolderDialog
@@ -393,6 +422,7 @@ Rectangle
                                            : model.kind === "tool" ? toolMsg
                                            : model.kind === "image" ? imageMsg
                                            : model.kind === "approval" ? approvalMsg
+                                           : model.kind === "design" ? designMsg
                                            : statusMsg
                         }
                     }
@@ -527,7 +557,6 @@ Rectangle
                 Rectangle
                 {
                     property var info: JSON.parse(msg.body)
-                    property bool isRestart: info.kind === "restart"
                     width: parent ? parent.width : 0
                     height: approvalColumn.implicitHeight + 2 * UM.Theme.getSize("default_margin").height
                     radius: UM.Theme.getSize("default_radius").width
@@ -542,111 +571,157 @@ Rectangle
                                   margins: UM.Theme.getSize("default_margin").width }
                         spacing: UM.Theme.getSize("narrow_margin").height
 
-                        UM.Label { text: info.title || ""; font: UM.Theme.getFont("default_bold") }
-
-                        // ---- restart request
-                        UM.Label
+                        UM.Label { width: parent.width; wrapMode: Text.WordWrap; text: info.title || ""; font: UM.Theme.getFont("default_bold") }
+                        Repeater
                         {
-                            visible: isRestart && (info.reason || "").length > 0
-                            width: parent.width; wrapMode: Text.WordWrap
-                            text: info.reason || ""
+                            model: info.lines || []
+                            UM.Label { width: approvalColumn.width; wrapMode: Text.WordWrap; textFormat: Text.StyledText; text: modelData }
                         }
                         UM.Label
                         {
-                            visible: isRestart
-                            width: parent.width; wrapMode: Text.WordWrap
-                            color: UM.Theme.getColor("text_inactive")
-                            text: "Cura closes when Claude's reply ends and opens again by itself. Settings are kept"
-                                  + ((info.files || []).length > 0
-                                     ? "; these files are loaded again (positions re-arranged): " + info.files.join(", ")
-                                     : "; the plate is empty, so nothing needs reloading") + "."
-                        }
-
-                        // ---- plugin install request
-                        UM.Label
-                        {
-                            visible: !isRestart
-                            width: parent.width; wrapMode: Text.WordWrap
-                            text: "<b>" + (info.name || "") + "</b> " + (info.version || "") + " by " + (info.author || "")
-                                  + (info.verified ? " (verified by UltiMaker)" : "")
-                            textFormat: Text.StyledText
-                        }
-                        UM.Label
-                        {
-                            visible: !isRestart
-                            width: parent.width; wrapMode: Text.WordWrap
-                            color: UM.Theme.getColor("text_inactive")
-                            text: (info.downloads || 0) + " downloads, updated " + (info.last_updated || "?")
-                                  + (info.installed_version ? ". Installed now: " + info.installed_version : "")
-                        }
-                        UM.Label { visible: !isRestart; width: parent.width; wrapMode: Text.WordWrap; text: info.description || "" }
-                        UM.Label
-                        {
-                            width: parent.width; wrapMode: Text.WordWrap
-                            visible: !isRestart && (info.reason || "").length > 0
-                            text: "Why: " + (info.reason || "")
-                            font: UM.Theme.getFont("default_italic")
-                        }
-                        UM.Label
-                        {
-                            visible: !isRestart && (info.page || "").length > 0
-                            text: "<a href=\"" + (info.page || "") + "\">Marketplace page</a>"
+                            visible: (info.link || "").length > 0
+                            text: "<a href=\"" + (info.link || "") + "\">" + (info.link_label || "Open page") + "</a>"
                             textFormat: Text.StyledText
                             onLinkActivated: function(link) { Qt.openUrlExternally(link) }
                         }
                         UM.Label
                         {
-                            visible: !isRestart && (info.licence || "").length > 0
-                            text: (licenceText.visible ? "▾ " : "▸ ") + "Licence"
-                            MouseArea
+                            id: detailToggle
+                            property bool open: info.detail_open === true
+                            visible: (info.detail || "").length > 0
+                            text: (open ? "▾ " : "▸ ") + (info.detail_label || "Details")
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: detailToggle.open = !detailToggle.open }
+                        }
+                        Rectangle
+                        {
+                            visible: detailToggle.visible && detailToggle.open
+                            width: parent.width
+                            height: Math.min(detailText.implicitHeight + 8, 260 * screenScaleFactor)
+                            color: UM.Theme.getColor("detail_background")
+                            radius: 3
+                            Flickable
                             {
-                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                onClicked: licenceText.visible = !licenceText.visible
+                                anchors.fill: parent; anchors.margins: 4
+                                clip: true
+                                contentHeight: detailText.implicitHeight
+                                ScrollBar.vertical: UM.ScrollBar { }
+                                TextEdit
+                                {
+                                    id: detailText
+                                    width: parent.width
+                                    readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap
+                                    font.family: "Consolas"; font.pixelSize: UM.Theme.getFont("small").pixelSize
+                                    color: UM.Theme.getColor("text")
+                                    text: info.detail || ""
+                                }
                             }
                         }
-                        TextEdit
-                        {
-                            id: licenceText
-                            visible: false
-                            width: parent.width
-                            readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap
-                            font: UM.Theme.getFont("small"); color: UM.Theme.getColor("text_inactive")
-                            text: info.licence || ""
-                        }
-
-                        // ---- buttons and outcome
                         Row
                         {
                             visible: msg.extra === "pending"
                             spacing: UM.Theme.getSize("default_margin").width
-                            Cura.PrimaryButton
-                            {
-                                text: isRestart ? "Restart now" : "Install"
-                                onClicked: manager.answerApproval(row, true)
-                            }
-                            Cura.SecondaryButton
-                            {
-                                text: isRestart ? "Not now" : "Decline"
-                                onClicked: manager.answerApproval(row, false)
-                            }
+                            Cura.PrimaryButton { text: info.accept || "Approve"; onClicked: manager.answerApproval(row, true) }
+                            Cura.SecondaryButton { text: info.decline || "Decline"; onClicked: manager.answerApproval(row, false) }
                         }
                         UM.Label
                         {
                             visible: msg.extra !== "pending"
                             width: parent.width; wrapMode: Text.WordWrap
                             color: UM.Theme.getColor("text_inactive")
-                            text: isRestart
-                                  ? (msg.extra === "approved" ? "Restarting when Claude's reply ends."
-                                     : msg.extra === "declined" ? "Not restarting now." : "No answer in time.")
-                                  : (msg.extra === "approved" ? "You approved this. It loads after Cura restarts."
-                                     : msg.extra === "declined" ? "You declined this." : "No answer in time; not installed.")
+                            text: msg.extra === "approved" ? (info.approved || "Approved.")
+                                : msg.extra === "declined" ? (info.declined || "Declined.") : "No answer in time."
                         }
                         Cura.SecondaryButton
                         {
-                            visible: !isRestart && msg.extra === "approved"
+                            visible: info.after_approve === "restart" && msg.extra === "approved"
                             text: "Restart Cura now"
                             onClicked: { manager.restartCura(); enabled = false }
                         }
+                    }
+                }
+            }
+
+            Component
+            {
+                id: designMsg
+                Column
+                {
+                    id: designColumn
+                    property var info: JSON.parse(msg.extra)
+                    property bool building: info.state === "building"
+                    width: parent ? parent.width : 0
+                    spacing: UM.Theme.getSize("narrow_margin").height
+
+                    function values()
+                    {
+                        var v = {}
+                        for (var i = 0; i < sliders.count; i++)
+                        {
+                            var item = sliders.itemAt(i)
+                            v[item.paramName] = item.paramValue
+                        }
+                        return v
+                    }
+
+                    Image
+                    {
+                        width: parent.width
+                        height: status === Image.Ready ? width * implicitHeight / Math.max(1, implicitWidth) : 0
+                        fillMode: Image.PreserveAspectFit
+                        asynchronous: true; cache: false
+                        source: info.image
+                        opacity: designColumn.building ? 0.4 : 1.0
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: manager.openUrl(info.image) }
+                    }
+                    UM.Label
+                    {
+                        width: parent.width; elide: Text.ElideRight
+                        color: info.state === "error" ? UM.Theme.getColor("error") : UM.Theme.getColor("text_inactive")
+                        text: designColumn.building ? "Rebuilding " + info.name + "…"
+                              : info.state === "error" ? "Rebuild failed: " + (info.note || "")
+                              : msg.body + (info.note ? " · " + info.note : "")
+                    }
+                    Repeater
+                    {
+                        id: sliders
+                        model: info.params
+                        RowLayout
+                        {
+                            property string paramName: modelData.name
+                            property real paramValue: slider.value
+                            width: designColumn.width
+                            UM.Label
+                            {
+                                Layout.preferredWidth: designColumn.width * 0.35
+                                elide: Text.ElideRight
+                                text: modelData.label
+                                UM.ToolTip { visible: labelHover.containsMouse; text: modelData.label + " (" + modelData.name + ")" }
+                                MouseArea { id: labelHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+                            }
+                            Slider
+                            {
+                                id: slider
+                                Layout.fillWidth: true
+                                from: modelData.min; to: modelData.max; stepSize: modelData.step
+                                value: modelData.value
+                                snapMode: Slider.SnapAlways
+                                enabled: !manager.busy && !designColumn.building
+                                onPressedChanged: if (!pressed && value !== modelData.value) manager.rebuildDesign(row, JSON.stringify(designColumn.values()))
+                            }
+                            UM.Label
+                            {
+                                Layout.preferredWidth: 48 * screenScaleFactor
+                                horizontalAlignment: Text.AlignRight
+                                text: Number(slider.value.toFixed(modelData.step < 1 ? 2 : 0)).toString()
+                            }
+                        }
+                    }
+                    UM.Label
+                    {
+                        visible: info.params.length > 0
+                        width: parent.width; wrapMode: Text.WordWrap
+                        font: UM.Theme.getFont("small"); color: UM.Theme.getColor("text_inactive")
+                        text: manager.busy ? "Sliders work when Claude isn't busy." : "Drag a slider and let go to rebuild (no Claude needed)."
                     }
                 }
             }
@@ -672,6 +747,36 @@ Rectangle
                 color: UM.Theme.getColor("text_inactive")
             }
 
+            Flow
+            {
+                Layout.fillWidth: true
+                visible: manager.attachments.length > 0
+                spacing: UM.Theme.getSize("narrow_margin").width
+                Repeater
+                {
+                    model: manager.attachments
+                    Rectangle
+                    {
+                        width: chipRow.implicitWidth + 12; height: chipRow.implicitHeight + 6
+                        radius: height / 2
+                        color: UM.Theme.getColor("detail_background")
+                        border.width: 1; border.color: UM.Theme.getColor("lining")
+                        Row
+                        {
+                            id: chipRow
+                            anchors.centerIn: parent
+                            spacing: 4
+                            UM.Label { text: "🖼 " + modelData; font: UM.Theme.getFont("small") }
+                            UM.Label
+                            {
+                                text: "✕"; font: UM.Theme.getFont("small")
+                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: manager.removeAttachment(index) }
+                            }
+                        }
+                    }
+                }
+            }
+
             RowLayout
             {
                 Layout.fillWidth: true
@@ -685,6 +790,13 @@ Rectangle
                     enabled: !manager.busy
                     onAccepted: sendButton.clicked()
                     Keys.onEscapePressed: focus = false
+                }
+                Cura.SecondaryButton
+                {
+                    text: "📎"
+                    enabled: !manager.busy
+                    tooltip: "Attach pictures (or drag them onto this panel)"
+                    onClicked: attachDialog.open()
                 }
                 Cura.PrimaryButton
                 {

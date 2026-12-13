@@ -38,3 +38,16 @@ State across Cura restarts (`%LOCALAPPDATA%\ClaudeAssistant\state.json`, saved a
 the chat rows and Claude session id, and the plate (each object's file, position, orientation, scale). At start the
 chat is shown again and continues, and the objects are reloaded and put back once Cura's printer and build volume
 are ready. Both can be switched off in the settings. Objects made inside Cura and per-object settings aren't kept.
+
+Printing: `send_to_printer` (slices, writes G-code with Cura's own writer, uploads to the active printer's Moonraker;
+starting needs a Start print card; refuses while the printer is busy), `print_control` (pause / resume / cancel, each
+approved), `switch_printer`. Post-processing scripts are not applied to files sent this way.
+Start/end G-code: `get_machine_gcode`, `change_machine_gcode` (approve a diff; old text backed up in
+`%LOCALAPPDATA%\ClaudeAssistant\gcode-backups`).
+Per object: `set_object_settings`, `clear_object_settings`, `add_region` (support blocker / enforcer / modifier /
+cutting box attached to a model). `compare_slices` slices up to 6 setting variants and restores the settings.
+Designs with OpenSCAD Customizer parameters (`w = 40; // [10:1:100] Width`) get a card with sliders; releasing a
+slider rebuilds the part without Claude, and Claude is told on the next prompt.
+Pictures can be attached (📎 or drag onto the panel); they are sent with the prompt through Claude Code's
+stream-json input (scaled to 1568 px, kept in `%LOCALAPPDATA%\ClaudeAssistant\attachments`).
+Each reply ends with its time, tokens and estimated API cost (on a subscription this is an estimate, not a charge).

@@ -117,7 +117,8 @@ def get_scene(_args: Dict[str, Any]) -> Dict[str, Any]:
     def work():
         objs = []
         for n in _objects():
-            objs.append({"name": n.getName(), "selected": Selection.isSelected(n),
+            objs.append({"name": n.getName(), "kind": _node_kind(n), "per_object_settings": _node_overrides(n),
+                         "selected": Selection.isSelected(n),
                          "outside_build_area": bool(getattr(n, "isOutsideBuildArea", lambda: False)()),
                          "group": bool(n.callDecoration("isGroup")), "bounds_mm": _box(n)})
         return {"object_count": len(objs), "objects": objs,
@@ -427,6 +428,225 @@ def arrange_plate(_args: Dict[str, Any]) -> Dict[str, Any]:
     return get_scene({})
 
 
+# ---- per-object settings and mesh regions --------------------------------------------------------------------------
+# Per-object settings live in each object's own settings stack (Cura's Per Model Settings tool). Regions are boxes
+# that Cura treats as support blockers, support enforcers or modifiers ("modify settings for overlaps"), attached
+# to an object so they move with it.
+
+MESH_TYPES = {"support_blocker": "anti_overhang_mesh", "support_enforcer": "support_mesh",
+              "modifier": "infill_mesh", "cutting": "cutting_mesh"}
+
+
+def _node_kind(node) -> str:
+    stack = node.callDecoration("getStack")
+    if stack is not None:
+        for label, key in MESH_TYPES.items():
+            if stack.getProperty(key, "value"):
+                return label
+    return "model"
+
+
+def _node_overrides(node) -> Dict[str, Any]:
+    stack = node.callDecoration("getStack")
+    if stack is None:
+        return {}
+    top = stack.getTop()
+    return {k: top.getProperty(k, "value") for k in sorted(top.getAllKeys()) if k not in MESH_TYPES.values()}
+
+
+def _find_one(name: str, which=None):
+    nodes = [n for n in _objects() if n.getName() == name]
+    if not nodes:
+        raise ValueError(f"no object named '{name}'; names: {[n.getName() for n in _objects()]}")
+    if which is not None:
+        return nodes[int(which)]
+    if len(nodes) > 1:
+        raise ValueError(f"{len(nodes)} objects are named '{name}'; give 'which' (0-{len(nodes) - 1})")
+    return nodes[0]
+
+
+def _set_node_setting(node, key: str, value) -> None:
+    from UM.Settings.SettingInstance import SettingInstance
+    stack = node.callDecoration("getStack")
+    top = stack.getTop()
+    definition = stack.getSettingDefinition(key)
+    if definition is None:
+        raise ValueError(f"'{key}' is not a Cura setting")
+    if key in top.getAllKeys():
+        top.setProperty(key, "value", value)
+    else:
+        inst = SettingInstance(definition, top)
+        inst.setProperty("value", value)
+        inst.resetState()
+        top.addInstance(inst)
+
+
+def set_object_settings(args: Dict[str, Any]) -> Dict[str, Any]:
+    changes = args.get("changes") or {}
+    if not changes:
+        raise ValueError("give changes as {setting_key: value}")
+
+    def work():
+        gs, _ = _stacks()
+        node = _find_one(str(args.get("name", "")), args.get("which"))
+        results = []
+        for key, raw in changes.items():
+            try:
+                d = _definition(gs, key)
+                if not gs.getProperty(key, "settable_per_mesh"):
+                    raise ValueError("this setting can only be set for the whole print, not per object")
+                value = _coerce(d, raw)
+                problem = _check(value, _limits(node.callDecoration("getStack"), key))
+                if problem and problem.startswith("error"):
+                    raise ValueError(problem)
+                _set_node_setting(node, key, value)
+                results.append({"key": key, "label": d.label, "value": value, "applied": True,
+                                **({"warning": problem} if problem else {})})
+            except Exception as e:
+                results.append({"key": key, "applied": False, "reason": str(e)})
+        _app().getController().getScene().sceneChanged.emit(node)
+        return {"object": node.getName(), "results": results, "object_overrides_now": _node_overrides(node)}
+    return on_main(work)
+
+
+def clear_object_settings(args: Dict[str, Any]) -> Dict[str, Any]:
+    keys = args.get("keys") or ["*"]
+
+    def work():
+        node = _find_one(str(args.get("name", "")), args.get("which"))
+        top = node.callDecoration("getStack").getTop()
+        removed = [k for k in list(top.getAllKeys())
+                   if k not in MESH_TYPES.values() and (keys == ["*"] or k in keys)]
+        for k in removed:
+            top.removeInstance(k)
+        _app().getController().getScene().sceneChanged.emit(node)
+        return {"object": node.getName(), "removed": removed, "object_overrides_now": _node_overrides(node)}
+    return on_main(work)
+
+
+def _box_mesh(sx: float, sy: float, sz: float):
+    """A box with per-vertex normals (like Cura's support blocker), sizes in scene axes."""
+    import numpy
+    from UM.Mesh.MeshBuilder import MeshBuilder
+    x, y, z = sx / 2, sy / 2, sz / 2
+    verts = [[-x, -y, z], [-x, y, z], [x, y, z], [x, -y, z], [-x, y, -z], [-x, -y, -z], [x, -y, -z], [x, y, -z],
+             [x, -y, -z], [-x, -y, -z], [-x, -y, z], [x, -y, z], [-x, y, -z], [x, y, -z], [x, y, z], [-x, y, z],
+             [-x, -y, z], [-x, -y, -z], [-x, y, -z], [-x, y, z], [x, -y, -z], [x, -y, z], [x, y, z], [x, y, -z]]
+    mesh = MeshBuilder()
+    mesh.setVertices(numpy.asarray(verts, dtype=numpy.float32))
+    mesh.setIndices(numpy.asarray([[i, i + 2, i + 1] for i in range(0, 24, 4)] +
+                                  [[i, i + 3, i + 2] for i in range(0, 24, 4)], dtype=numpy.int32))
+    mesh.calculateNormals()
+    return mesh.build()
+
+
+def add_region(args: Dict[str, Any]) -> Dict[str, Any]:
+    kind = str(args.get("kind", ""))
+    if kind not in MESH_TYPES:
+        raise ValueError(f"kind is one of {list(MESH_TYPES)}")
+    size = args.get("size_mm") or {}
+    center = args.get("center_mm") or {}
+    try:
+        sx, sy, sz = (float(size[a]) for a in "xyz")
+        cx, cy, cz = (float(center[a]) for a in "xyz")
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("give size_mm and center_mm as {x, y, z} in mm (printer frame, z = height above the plate)")
+    if min(sx, sy, sz) <= 0:
+        raise ValueError("sizes must be positive")
+
+    def work():
+        from UM.Math.Vector import Vector
+        from UM.Operations.AddSceneNodeOperation import AddSceneNodeOperation
+        from UM.Operations.GroupedOperation import GroupedOperation
+        from UM.Operations.TranslateOperation import TranslateOperation
+        from cura.Operations.SetParentOperation import SetParentOperation
+        from cura.Scene.BuildPlateDecorator import BuildPlateDecorator
+        from cura.Scene.CuraSceneNode import CuraSceneNode
+        from cura.Scene.SliceableObjectDecorator import SliceableObjectDecorator
+        parent = _find_one(str(args.get("attach_to", "")), args.get("which"))
+        if _node_kind(parent) != "model":
+            raise ValueError("attach regions to a model, not to another region")
+        node = CuraSceneNode()
+        node.setName(str(args.get("label") or kind.replace("_", " ").title()))
+        node.setSelectable(True)
+        node.setCalculateBoundingBox(True)
+        node.setMeshData(_box_mesh(sx, sz, sy))  # scene axes: x, y up, z front
+        node.calculateBoundingBoxMesh()
+        node.addDecorator(BuildPlateDecorator(_app().getMultiBuildPlateModel().activeBuildPlate))
+        node.addDecorator(SliceableObjectDecorator())
+        _set_node_setting(node, MESH_TYPES[kind], True)
+        if kind == "support_enforcer":
+            _set_node_setting(node, "support_mesh_drop_down", True)
+        for key, raw in (args.get("settings") or {}).items():
+            if kind != "modifier":
+                raise ValueError("only a modifier region takes settings")
+            _set_node_setting(node, key, _coerce(_definition(_stacks()[0], key), raw))
+        op = GroupedOperation()
+        op.addOperation(AddSceneNodeOperation(node, _app().getController().getScene().getRoot()))
+        op.addOperation(SetParentOperation(node, parent))
+        op.addOperation(TranslateOperation(node, Vector(cx, cz, -cy), set_position=True))
+        op.push()
+        _app().getController().getScene().sceneChanged.emit(node)
+        return {"added": node.getName(), "kind": kind, "attached_to": parent.getName(), "bounds_mm": _box(node),
+                "object_overrides": _node_overrides(node), "undo": "Ctrl+Z in Cura, or remove_objects"}
+    return on_main(work)
+
+
+# ---- printers' start / end G-code ---------------------------------------------------------------------------------
+# These are machine settings (Preferences > Printers > Machine Settings), stored in the printer's definition-changes
+# container. Every change needs the user's approval on a before/after card, and the old text is kept in a backup.
+
+GCODE_KEYS = {"start": "machine_start_gcode", "end": "machine_end_gcode"}
+
+
+def get_machine_gcode(_args: Dict[str, Any]) -> Dict[str, Any]:
+    def work():
+        gs, _ = _stacks()
+        return {"printer": gs.getName(), "start_gcode": gs.getProperty("machine_start_gcode", "value"),
+                "end_gcode": gs.getProperty("machine_end_gcode", "value"),
+                "flavor": gs.getProperty("machine_gcode_flavor", "value"),
+                "note": "Cura replaces {setting_key} placeholders, e.g. {material_bed_temperature_layer_0}"}
+    return on_main(work)
+
+
+def change_machine_gcode(args: Dict[str, Any]) -> Dict[str, Any]:
+    import difflib
+    which = str(args.get("which", ""))
+    if which not in GCODE_KEYS:
+        raise ValueError("which is 'start' or 'end'")
+    new = str(args.get("new_gcode", ""))
+    if not new.strip():
+        raise ValueError("give the complete new G-code")
+    key = GCODE_KEYS[which]
+    printer, old = on_main(lambda: (_stacks()[0].getName(), _stacks()[0].getProperty(key, "value") or ""))
+    if old.strip() == new.strip():
+        return {"status": "no change: that's already the " + which + " G-code"}
+    diff = "\n".join(difflib.unified_diff(old.splitlines(), new.splitlines(), "before", "after", lineterm=""))
+    answer = request_approval(card(
+        f"Change the {which} G-code of {_html(printer)}?",
+        [_html(str(args.get("reason", ""))), "Lines starting with - are removed, + are added. "
+         "The old version is kept as a backup."],
+        detail=diff, detail_label="Changes", detail_open=True,
+        accept="Apply", decline="Keep the old one", approved="Applied.", declined="Not changed.")) \
+        if request_approval else None
+    if not answer:
+        return {"status": "the user didn't approve; not changed"}
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    folder = os.path.join(base, "ClaudeAssistant", "gcode-backups")
+    os.makedirs(folder, exist_ok=True)
+    backup = os.path.join(folder, f"{re.sub(r'[^A-Za-z0-9]+', '_', printer)}_{which}_{time.strftime('%Y%m%d-%H%M%S')}.gcode")
+    with open(backup, "w", encoding="utf-8") as f:
+        f.write(old)
+
+    def apply():
+        gs, _ = _stacks()
+        gs.definitionChanges.setProperty(key, "value", new)
+        return gs.getProperty(key, "value") == new
+    if not on_main(apply):
+        raise RuntimeError("Cura didn't take the new G-code")
+    return {"status": "applied", "printer": printer, "backup_of_old": backup}
+
+
 # ---- changing settings -------------------------------------------------------------------------------------------
 # Changes go into the user-changes layer of the active printer's stacks, exactly as if typed into Cura's print
 # settings panel (they show there with the reset arrow, and Cura's own "discard changes" clears them).
@@ -610,6 +830,36 @@ def _model_extensions() -> List[str]:
     return on_main(work)
 
 
+def compare_slices(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Slice the plate with several sets of setting changes and compare; the settings end as they started."""
+    variants = args.get("variants") or []
+    if not variants or not all(isinstance(v, dict) and v.get("label") for v in variants):
+        raise ValueError("give variants as [{label, changes: {key: value}}, …]")
+    variants = variants[:6]
+    rows = []
+    if args.get("include_current", True):
+        rows.append({"label": "current settings", **slice_and_report({})})
+    for v in variants:
+        before = len(_undo)
+        try:
+            applied = set_settings({"changes": v.get("changes") or {}, "extruder": v.get("extruder", 0)})
+            failed = [r for r in applied["results"] if not r.get("applied")]
+            row = {"label": v["label"], "changes": v.get("changes")}
+            if failed:
+                row["not_applied"] = failed
+            row.update(slice_and_report({}))
+            rows.append(row)
+        except Exception as e:
+            rows.append({"label": v["label"], "error": str(e)})
+        finally:
+            while len(_undo) > before:  # put the settings back exactly
+                undo_settings_change({})
+    keep = ("label", "changes", "print_time", "print_time_s", "material_weight_g", "material_length_m",
+            "material_cost", "not_applied", "error")
+    return {"comparison": [{k: r[k] for k in keep if k in r} for r in rows],
+            "settings": "restored to what they were before the comparison"}
+
+
 def find_models(args: Dict[str, Any]) -> Dict[str, Any]:
     given = str(args.get("folder") or "").strip().strip('"')
     folders = [os.path.expandvars(os.path.expanduser(given))] if given else plugin_settings.model_folders()
@@ -708,6 +958,50 @@ def _render_previews(exe: str, stl: str, name: str) -> List[str]:
     return paths
 
 
+# Set by the plugin: show_design(name, params, image_path, caption) adds a design card with sliders to the chat.
+show_design: Optional[Callable[[str, List[Dict[str, Any]], str, str], None]] = None
+
+# OpenSCAD Customizer syntax, top level only:  width = 40; // [10:100] Width   or  [10:0.5:100]
+_PARAM_RE = re.compile(r"^([A-Za-z_]\w*)\s*=\s*(-?\d+(?:\.\d+)?)\s*;\s*//\s*\[\s*(-?\d+(?:\.\d+)?)\s*:"
+                       r"\s*(-?\d+(?:\.\d+)?)\s*(?::\s*(-?\d+(?:\.\d+)?))?\s*\]\s*(.*)$")
+
+
+def design_params(source: str) -> List[Dict[str, Any]]:
+    params, previous = [], ""
+    for line in source.splitlines():
+        m = _PARAM_RE.match(line)
+        if m:
+            name, value, a, b, c, label = m.groups()
+            lo, step, hi = (float(a), float(b), float(c)) if c is not None else (float(a), None, float(b))
+            if step is None:
+                step = 1.0 if all(float(x).is_integer() for x in (value, a, b)) else 0.1
+            label = label.strip() or (previous if previous else name.replace("_", " "))
+            params.append({"name": name, "value": float(value), "min": lo, "max": hi, "step": step, "label": label})
+        stripped = line.strip()
+        previous = stripped[2:].strip() if stripped.startswith("//") else ""
+    return params
+
+
+def set_design_params(source: str, values: Dict[str, float]) -> str:
+    out = []
+    for line in source.splitlines(keepends=True):
+        m = _PARAM_RE.match(line.rstrip("\r\n"))
+        if m and m.group(1) in values:
+            v = values[m.group(1)]
+            text = str(int(v)) if float(v).is_integer() else f"{v:.4g}"
+            line = line[:m.start(2)] + text + line[m.end(2):]
+        out.append(line)
+    return "".join(out)
+
+
+def rebuild_design(name: str, values: Dict[str, float]) -> Dict[str, Any]:
+    """For the panel's sliders: change the design's parameters, rebuild it and put it back on the plate."""
+    src = read_design({"name": name})["scad"]
+    result = build_design({"name": name, "scad": set_design_params(src, values), "quiet": True})
+    result.pop("_images", None)
+    return result
+
+
 def _design_name(raw: str) -> str:
     name = re.sub(r"[^A-Za-z0-9 _\-]+", "", str(raw or "")).strip().replace(" ", "_")[:60]
     if not name:
@@ -774,10 +1068,16 @@ def build_design(args: Dict[str, Any]) -> Dict[str, Any]:
         on_main(put_back)
         result["plate"] = get_scene({})
     previews = _render_previews(exe, stl, name)
-    if previews and show_image:
-        show_image(previews[0], f"{name} (build {build_s} s)")
+    params = design_params(source)
+    if previews and not args.get("quiet"):
+        if params and show_design:
+            show_design(name, params, previews[0], f"{name} (build {build_s} s)")
+        elif show_image:
+            show_image(previews[0], f"{name} (build {build_s} s)")
     return {"design": name, "scad": scad, "stl": stl, "build_seconds": build_s,
             "replaced_previous": old_pos is not None, "openscad_messages": messages[-30:],
+            "parameters": [p["name"] for p in params] or "none in Customizer format, so no sliders",
+            "preview_path": previews[0] if previews else None,
             "previews": "attached: " + ", ".join(v for v, _, _ in PREVIEW_VIEWS[:len(previews)]) +
                         " (iso perspective, front and top orthographic). Check them against what was asked.",
             **result, "_images": previews}
@@ -815,6 +1115,21 @@ def list_designs(_args: Dict[str, Any]) -> Dict[str, Any]:
 
 # Set by the plugin: request_approval(info) shows an approval card and returns True / False (None if no answer).
 request_approval: Optional[Callable[[Dict[str, Any]], Optional[bool]]] = None
+
+
+def _html(text: Any) -> str:
+    return str(text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def card(title: str, lines: List[str], *, link: str = "", link_label: str = "", detail: str = "",
+         detail_label: str = "", detail_open: bool = False, accept: str = "Approve", decline: str = "Decline",
+         approved: str = "Approved.", declined: str = "Declined.", after_approve: str = "") -> Dict[str, Any]:
+    """An approval card for the chat. lines may use simple HTML (escape user text with _html); detail is shown as
+    plain monospaced text under a fold (licence, G-code diff)."""
+    return {"title": title, "lines": [l for l in lines if l], "link": link, "link_label": link_label,
+            "detail": detail, "detail_label": detail_label, "detail_open": detail_open,
+            "accept": accept, "decline": decline, "approved": approved, "declined": declined,
+            "after_approve": after_approve}
 
 MARKETPLACE_API = "https://api.ultimaker.com/cura-packages/v1/cura/v{sdk}"
 
@@ -908,14 +1223,19 @@ def install_plugin(args: Dict[str, Any]) -> Dict[str, Any]:
         f.write(data)
     try:
         licence = on_main(lambda: _app().getPackageManager().getPackageLicense(path)) or ""
-        answer = request_approval({
-            "title": "Install Cura plugin?",
-            "name": summary["name"], "version": summary["version"], "author": summary["author"],
-            "verified": summary["verified"], "downloads": summary["downloads"],
-            "last_updated": summary["last_updated"], "installed_version": summary["installed_version"],
-            "description": summary["description"], "reason": reason,
-            "page": summary["marketplace_page"] or summary["website"] or "",
-            "licence": licence.strip()[:1500]})
+        answer = request_approval(card(
+            "Install Cura plugin?",
+            [f"<b>{_html(summary['name'])}</b> {_html(summary['version'])} by {_html(summary['author'])}"
+             + (" (verified by UltiMaker)" if summary["verified"] else ""),
+             f"{summary['downloads']} downloads, updated {summary['last_updated']}"
+             + (f". Installed now: {_html(summary['installed_version'])}" if summary["installed_version"] else ""),
+             _html(summary["description"]),
+             f"<i>Why: {_html(reason)}</i>" if reason else ""],
+            link=summary["marketplace_page"] or summary["website"] or "", link_label="Marketplace page",
+            detail=licence.strip()[:1500], detail_label="Licence",
+            accept="Install", decline="Decline",
+            approved="You approved this. It loads after Cura restarts.", declined="You declined this.",
+            after_approve="restart"))
         if answer is None:
             return {"package_id": package_id, "status": "no answer from the user; not installed"}
         if not answer:
@@ -940,8 +1260,14 @@ def restart_cura(args: Dict[str, Any]) -> Dict[str, Any]:
     if request_approval is None or schedule_restart is None:
         raise RuntimeError("restarting needs the Claude panel open in Cura")
     files = on_main(plate_files)
-    answer = request_approval({"kind": "restart", "title": "Restart Cura?", "reason": str(args.get("reason", "")),
-                               "files": [os.path.basename(f) for f in files]})
+    names = [os.path.basename(f) for f in files]
+    answer = request_approval(card(
+        "Restart Cura?",
+        [_html(str(args.get("reason", ""))),
+         "Cura closes when Claude's reply ends and opens again by itself. Settings, the plate and this "
+         "conversation are kept" + (f" ({len(names)} model file(s) reloaded)." if names else ".")],
+        accept="Restart now", decline="Not now",
+        approved="Restarting when Claude's reply ends.", declined="Not restarting now."))
     if not answer:
         return {"status": "the user chose not to restart now" if answer is False else "no answer; not restarting"}
     schedule_restart()
@@ -1055,6 +1381,133 @@ def _moonraker_get(url: str, api_key: str) -> Dict[str, Any]:
 def _fmt_secs(s: float) -> str:
     s = int(max(0, s))
     return f"{s // 3600} h {s % 3600 // 60:02d} min"
+
+
+def _moonraker_post(url: str, api_key: str, body: bytes = b"", content_type: str = "application/json",
+                    timeout: float = 30) -> Dict[str, Any]:
+    headers = {"Content-Type": content_type}
+    if api_key:
+        headers["X-Api-Key"] = api_key
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8") or "{}")
+
+
+def _pick_printer(want: str) -> Any:
+    """(Cura printer name, Moonraker config) by part of the name or host; the active printer when empty."""
+    instances = _moonraker_instances()
+    if not instances:
+        raise RuntimeError("no printers are set up in Cura's Moonraker connection")
+    if not want:
+        active = on_main(lambda: _stacks()[0].getName())
+        if active not in instances:
+            raise RuntimeError(f"the active printer '{active}' has no Moonraker connection in Cura")
+        return active, instances[active]
+    want = want.lower()
+    hits = [(n, c) for n, c in instances.items()
+            if want in n.lower() or want in (urllib.parse.urlparse(c["url"]).hostname or "").lower()]
+    if len(hits) != 1:
+        raise ValueError(f"'{want}' matches {len(hits)} printers; known: {', '.join(instances)}")
+    return hits[0]
+
+
+def _live_state(cfg) -> Dict[str, Any]:
+    st = _moonraker_get(cfg["url"] + "/printer/objects/query?webhooks&print_stats=state,filename"
+                        "&extruder=temperature,target&heater_bed=temperature,target", cfg["api_key"])["result"]["status"]
+    return {"klipper": st.get("webhooks", {}).get("state"), "state": st.get("print_stats", {}).get("state"),
+            "file": st.get("print_stats", {}).get("filename"),
+            "nozzle": round(st.get("extruder", {}).get("temperature", 0)),
+            "bed": round(st.get("heater_bed", {}).get("temperature", 0))}
+
+
+def _sliced_gcode() -> str:
+    """Main thread: the current slice as G-code text, written by Cura's own G-code writer."""
+    import io
+    from UM.PluginRegistry import PluginRegistry
+    writer = PluginRegistry.getInstance().getPluginObject("GCodeWriter")
+    stream = io.StringIO()
+    if not writer.write(stream, None):
+        raise RuntimeError("Cura couldn't write the G-code: " + str(writer.getInformation() or "slice first"))
+    return stream.getvalue()
+
+
+def send_to_printer(args: Dict[str, Any]) -> Dict[str, Any]:
+    start = bool(args.get("start", True))
+    name, cfg = _pick_printer("")
+    report = slice_and_report({})  # always send what's on the plate now, freshly sliced
+    gcode = on_main(_sliced_gcode)
+    base = re.sub(r"[^A-Za-z0-9 _\-.]+", "", str(args.get("file_name") or report.get("job_name") or "claude_print"))
+    file_name = (base.strip().replace(" ", "_")[:80] or "claude_print") + ".gcode"
+    live = _live_state(cfg)
+    if live["klipper"] != "ready":
+        raise RuntimeError(f"{name}: Klipper is '{live['klipper']}', not ready")
+    if start and live["state"] in ("printing", "paused"):
+        raise RuntimeError(f"{name} is {live['state']} ({live['file']}); not starting another print. "
+                           "Use start=false to only upload it.")
+    if start:
+        temps = on_main(lambda: (_stacks()[1][0].getProperty("material_print_temperature", "value"),
+                                 _stacks()[0].getProperty("material_bed_temperature", "value")))
+        answer = request_approval(card(
+            f"Start this print on {_html(name)}?",
+            [f"<b>{_html(file_name)}</b>",
+             f"About {report['print_time']}, {report['material_weight_g'][0] if report['material_weight_g'] else '?'} g "
+             f"({report['material_length_m'][0] if report['material_length_m'] else '?'} m) of filament",
+             f"Nozzle {temps[0]} °C, bed {temps[1]} °C",
+             f"Printer now: {live['state']}, nozzle {live['nozzle']} °C, bed {live['bed']} °C",
+             "<b>Check that the bed is clear before starting.</b>"],
+            accept="Start print", decline="Don't print",
+            approved="Starting the print.", declined="Not printed.")) if request_approval else None
+        if not answer:
+            return {"printer": name, "status": "the user didn't approve starting the print; nothing was sent"}
+    boundary = "----ClaudeAssistant" + os.urandom(8).hex()
+    parts = []
+    for field, value in (("root", "gcodes"), ("print", "true" if start else "false")):
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"\r\n\r\n{value}\r\n'.encode())
+    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{file_name}"\r\n'
+                 f'Content-Type: application/octet-stream\r\n\r\n'.encode() + gcode.encode("utf-8") + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    result = _moonraker_post(cfg["url"] + "/server/files/upload", cfg["api_key"], b"".join(parts),
+                             f"multipart/form-data; boundary={boundary}", timeout=180)
+    return {"printer": name, "file": file_name, "uploaded_bytes": len(gcode.encode("utf-8")),
+            "print_started": bool(result.get("print_started")), "slice": report,
+            "note": "Cura's post-processing scripts are not applied to files sent this way"}
+
+
+def print_control(args: Dict[str, Any]) -> Dict[str, Any]:
+    action = str(args.get("action", ""))
+    if action not in ("pause", "resume", "cancel"):
+        raise ValueError("action is pause, resume or cancel")
+    name, cfg = _pick_printer(str(args.get("printer", "")))
+    live = _live_state(cfg)
+    allowed = {"pause": ("printing",), "resume": ("paused",), "cancel": ("printing", "paused")}[action]
+    if live["state"] not in allowed:
+        return {"printer": name, "status": f"not done: the printer is {live['state']}"}
+    answer = request_approval(card(
+        f"{action.capitalize()} the print on {_html(name)}?",
+        [f"<b>{_html(live['file'])}</b> is {live['state']}.",
+         _html(str(args.get("reason", ""))),
+         "<b>Cancelling can't be undone; the print can't be resumed.</b>" if action == "cancel" else ""],
+        accept=action.capitalize(), decline="Leave it",
+        approved=f"{action.capitalize()} sent.", declined="Left as it is.")) if request_approval else None
+    if not answer:
+        return {"printer": name, "status": f"the user didn't approve; not {action}d"}
+    _moonraker_post(cfg["url"] + f"/printer/print/{action}", cfg["api_key"], b"{}")
+    return {"printer": name, "status": f"{action} sent", "now": _live_state(cfg)}
+
+
+def switch_printer(args: Dict[str, Any]) -> Dict[str, Any]:
+    want = str(args.get("printer", "")).lower()
+
+    def work():
+        stacks = _app().getContainerRegistry().findContainerStacks(type="machine")
+        hits = [s for s in stacks if want and want in s.getName().lower()]
+        if len(hits) != 1:
+            raise ValueError(f"'{want}' matches {len(hits)} printers; set up: {[s.getName() for s in stacks]}")
+        _app().getMachineManager().setActiveMachine(hits[0].getId())
+        return hits[0].getName()
+    active = on_main(work)
+    time.sleep(1.0)
+    return {"active_printer": active, "printer": get_printer({}), "plate": get_scene({})}
 
 
 def printer_status(args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1185,6 +1638,47 @@ TOOLS = [
       "inputSchema": {"type": "object", "properties": {
           "names": {"type": "array", "items": {"type": "string"}}},
           "required": ["names"], "additionalProperties": False}}, remove_objects),
+    ({"name": "set_object_settings",
+      "description": "Settings for one object only (Cura's Per Model Settings), e.g. more walls or infill, or a "
+                     "different layer height for one part. Only settings Cura allows per object are accepted.",
+      "inputSchema": {"type": "object", "properties": {
+          "name": {"type": "string"}, "which": {"type": "integer", "description": "If several share the name"},
+          "changes": {"type": "object", "description": "{setting_key: value}"}},
+          "required": ["name", "changes"], "additionalProperties": False}}, set_object_settings),
+    ({"name": "clear_object_settings",
+      "description": "Remove per-object settings from an object (all, or the given keys).",
+      "inputSchema": {"type": "object", "properties": {
+          "name": {"type": "string"}, "which": {"type": "integer"},
+          "keys": {"type": "array", "items": {"type": "string"}}},
+          "required": ["name"], "additionalProperties": False}}, clear_object_settings),
+    ({"name": "add_region",
+      "description": "Add a box region attached to a model: support_blocker (no support inside), support_enforcer "
+                     "(support here even if not needed), modifier (different settings inside, e.g. "
+                     "{infill_sparse_density: 80} around screw holes), or cutting (cuts the model). Give its centre "
+                     "and size in mm in the printer frame (x right, y back, z up from the plate). It moves with the "
+                     "model; remove it with remove_objects or Ctrl+Z.",
+      "inputSchema": {"type": "object", "properties": {
+          "kind": {"type": "string", "enum": ["support_blocker", "support_enforcer", "modifier", "cutting"]},
+          "attach_to": {"type": "string", "description": "Model name from get_scene"},
+          "which": {"type": "integer"},
+          "center_mm": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"},
+                                                         "z": {"type": "number"}}, "required": ["x", "y", "z"]},
+          "size_mm": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"},
+                                                       "z": {"type": "number"}}, "required": ["x", "y", "z"]},
+          "settings": {"type": "object", "description": "For a modifier: {setting_key: value} inside the box"},
+          "label": {"type": "string"}},
+          "required": ["kind", "attach_to", "center_mm", "size_mm"], "additionalProperties": False}}, add_region),
+    ({"name": "get_machine_gcode",
+      "description": "The active printer's start and end G-code (Machine Settings) and G-code flavor.",
+      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}, get_machine_gcode),
+    ({"name": "change_machine_gcode",
+      "description": "Replace the active printer's start or end G-code. The user sees a before/after diff and must "
+                     "approve; the old text is backed up. Give the complete new G-code, keeping Cura's {placeholders}.",
+      "inputSchema": {"type": "object", "properties": {
+          "which": {"type": "string", "enum": ["start", "end"]},
+          "new_gcode": {"type": "string"},
+          "reason": {"type": "string", "description": "What changes and why, shown to the user"}},
+          "required": ["which", "new_gcode", "reason"], "additionalProperties": False}}, change_machine_gcode),
     ({"name": "set_settings",
       "description": "Change print settings on the active printer, as if the user typed them into Cura's print settings "
                      "panel. Per-extruder settings go to the given extruder (default 0, or 'all'); global ones to the "
@@ -1208,6 +1702,17 @@ TOOLS = [
     ({"name": "undo_settings_change",
       "description": "Undo the most recent set_settings or reset_settings call (repeatable, this Cura session only).",
       "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}, undo_settings_change),
+    ({"name": "compare_slices",
+      "description": "Slice the plate with up to 6 variants of setting changes (plus the current settings) and "
+                     "compare print time, filament and cost. The settings are put back afterwards; use set_settings "
+                     "to keep the chosen variant. Each slice takes as long as a normal slice.",
+      "inputSchema": {"type": "object", "properties": {
+          "variants": {"type": "array", "items": {"type": "object", "properties": {
+              "label": {"type": "string"}, "changes": {"type": "object"},
+              "extruder": {"anyOf": [{"type": "integer"}, {"type": "string", "enum": ["all"]}]}},
+              "required": ["label", "changes"]}},
+          "include_current": {"type": "boolean", "description": "Also slice the current settings (default true)"}},
+          "required": ["variants"], "additionalProperties": False}}, compare_slices),
     ({"name": "find_models",
       "description": "Search for model files Cura can open whose file name contains all the given words, newest "
                      "first. Without a folder it searches the user's default model folders (set in the panel's "
@@ -1263,6 +1768,26 @@ TOOLS = [
       "inputSchema": {"type": "object", "properties": {
           "reason": {"type": "string", "description": "One sentence shown to the user"}},
           "required": ["reason"], "additionalProperties": False}}, restart_cura),
+    ({"name": "send_to_printer",
+      "description": "Slice the plate on the active printer and upload the G-code to that printer through Moonraker. "
+                     "With start=true (default) the user first gets a Start print / Don't print card showing time, "
+                     "filament and temperatures; nothing is sent unless they approve. start=false only uploads the "
+                     "file (no card). Refuses to start while the printer is printing or paused.",
+      "inputSchema": {"type": "object", "properties": {
+          "start": {"type": "boolean"}, "file_name": {"type": "string", "description": "Without .gcode; default the job name"}},
+          "additionalProperties": False}}, send_to_printer),
+    ({"name": "print_control",
+      "description": "Pause, resume or cancel the print on a printer. The user approves each in the chat first.",
+      "inputSchema": {"type": "object", "properties": {
+          "printer": {"type": "string", "description": "Part of the printer's name or host, e.g. 'e3s1pro'"},
+          "action": {"type": "string", "enum": ["pause", "resume", "cancel"]},
+          "reason": {"type": "string"}},
+          "required": ["printer", "action"], "additionalProperties": False}}, print_control),
+    ({"name": "switch_printer",
+      "description": "Make another printer set up in Cura the active one (e.g. to slice on the Ender-3 Max's 0.8 mm "
+                     "nozzle). The plate stays; settings follow that printer's profile.",
+      "inputSchema": {"type": "object", "properties": {"printer": {"type": "string"}},
+                      "required": ["printer"], "additionalProperties": False}}, switch_printer),
     ({"name": "printer_status",
       "description": "Live status of the real printers through Moonraker (read-only): Klipper state, print state, file, "
                      "progress, layer, time printing and estimated time left, temperatures. Optionally one printer, matched "

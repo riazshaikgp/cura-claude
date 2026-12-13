@@ -67,7 +67,21 @@ SYSTEM_PROMPT = """You are working inside UltiMaker Cura for the user, through t
 - view_plate shows you the plate as the user sees it in Cura (current camera or iso/front/top/left/right). Use it
   after loading, rotating or arranging to check the result, and when the user asks what something looks like.
   In the Preview stage after slicing it shows the sliced layers instead.
-- You cannot edit the printers' start/end G-code yet.
+- Printing: send_to_printer slices the plate on the active printer and, after the user approves a card, uploads
+  and starts it (start=false only uploads). print_control pauses, resumes or cancels, also after approval.
+  switch_printer changes the active printer (the S1 Pro has a 0.4 mm nozzle, the Max 0.8 mm: suggest the Max for
+  big, coarse or fast parts). Check printer_status first: never try to start while a printer is busy.
+- get_machine_gcode / change_machine_gcode read and change the start/end G-code; the user approves a diff.
+  Keep Cura's {placeholders} and make the smallest change that does the job.
+- Per-object: set_object_settings / clear_object_settings (one object's own settings) and add_region (support
+  blocker, support enforcer, modifier box with its own settings, or cutting box), attached to a model.
+- compare_slices tries up to 6 setting variants and reports time/filament/cost, then restores the settings; use
+  it when the user asks which option is faster, lighter or cheaper, then set_settings for the one they pick.
+- In designs, write the main sizes as OpenSCAD Customizer parameters at the top, one per line:
+  `name = value; // [min:step:max] Label` (or [min:max]). The plugin turns them into sliders the user can move;
+  you'll be told when they did.
+- The user may attach photos (failed prints, parts to fit, sketches with sizes). Look at them carefully; for
+  print problems, name the likely cause and the setting changes that would fix it.
 - Lengths are mm, temperatures °C, speeds mm/s. Keep answers short; the user reads them in a small panel."""
 
 
@@ -94,6 +108,10 @@ class ClaudeAssistant(QObject, Extension):
         self._rows = 0
         self._rows_lock = threading.RLock()
         self._history = []  # the panel's rows, saved to state.json
+        self._attachments = []  # image files to send with the next prompt
+        self._notes = []  # things the user did outside the chat (e.g. design sliders), told to Claude next time
+        self._conversation_cost = 0.0
+        self._rebuilding = set()
         self._active_model = ""
         self._busy = False
         self._session_id: Optional[str] = None
@@ -107,6 +125,7 @@ class ClaudeAssistant(QObject, Extension):
         cura_tools.request_approval = self._request_approval
         cura_tools.schedule_restart = self.restartCura
         cura_tools.panel_item = lambda: self._panel
+        cura_tools.show_design = self._show_design
         self._restart_pending = False
         self._approvals = {}  # row -> [threading.Event, answer]
         prefs.addPreference("claude_assistant/visible", False)
@@ -170,6 +189,14 @@ class ClaudeAssistant(QObject, Extension):
                     extra = "" if extra == "streaming" else "error"
                 if kind == "approval" and extra == "pending":
                     extra = "expired"
+                if kind == "design":
+                    try:
+                        info = json.loads(extra)
+                        if info.get("state") == "building":
+                            info["state"] = ""
+                        extra = json.dumps(info)
+                    except ValueError:
+                        pass
                 self._add(kind, m.get("text", ""), extra)
             self._session_id = state.get("session_id")
             self.busyChanged.emit()
@@ -466,6 +493,98 @@ class ClaudeAssistant(QObject, Extension):
                 waiter[0].set()
                 self._change(row, "extra", "declined")
 
+    # ---- attachments ---------------------------------------------------------------------------------------------
+    attachmentsChanged = pyqtSignal()
+    IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+                   ".gif": "image/gif", ".bmp": "image/png"}
+
+    @pyqtProperty("QStringList", notify=attachmentsChanged)
+    def attachments(self):
+        return [os.path.basename(p) for p in self._attachments]
+
+    @pyqtSlot(str)
+    def addAttachment(self, url_or_path: str) -> None:
+        from PyQt6.QtCore import QUrl
+        path = QUrl(url_or_path).toLocalFile() if "://" in url_or_path else url_or_path
+        path = os.path.normpath(path.strip().strip('"'))
+        if os.path.splitext(path)[1].lower() not in self.IMAGE_TYPES:
+            self._add("error", f"{os.path.basename(path)}: only pictures can be attached (PNG, JPEG, WebP, GIF, BMP)")
+            return
+        if os.path.isfile(path) and path not in self._attachments and len(self._attachments) < 5:
+            self._attachments.append(path)
+            self.attachmentsChanged.emit()
+
+    @pyqtSlot(int)
+    def removeAttachment(self, index: int) -> None:
+        if 0 <= index < len(self._attachments):
+            del self._attachments[index]
+            self.attachmentsChanged.emit()
+
+    def _encode_image(self, path: str):
+        """Large photos are scaled to 1568 px on the long side (what Claude reads anyway) and saved as JPEG; the
+        copy is kept with the chat so it still shows after a restart. Returns (media type, base64, shown file)."""
+        import base64 as b64
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtGui import QImage
+        img = QImage(path)
+        if img.isNull():
+            raise ValueError("not a picture Cura can read")
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        folder = os.path.join(base, "ClaudeAssistant", "attachments")
+        os.makedirs(folder, exist_ok=True)
+        if max(img.width(), img.height()) > 1568:
+            img = img.scaled(1568, 1568, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        out = os.path.join(folder, time.strftime("%Y%m%d-%H%M%S-") + os.path.splitext(os.path.basename(path))[0] + ".jpg")
+        img.save(out, "JPEG", 88)
+        with open(out, "rb") as f:
+            return "image/jpeg", b64.b64encode(f.read()).decode("ascii"), out
+
+    # ---- design cards with sliders --------------------------------------------------------------------------------
+    @staticmethod
+    def _image_url(path: str) -> str:
+        from PyQt6.QtCore import QUrl
+        return QUrl.fromLocalFile(path).toString() + f"?t={int(time.time() * 1000)}"  # new URL so QML reloads
+
+    def _design_extra(self, name: str, params, image_path: str, state: str = "") -> str:
+        return json.dumps({"name": name, "params": params, "state": state, "image": self._image_url(image_path)})
+
+    def _show_design(self, name: str, params, image_path: str, caption: str) -> None:
+        self._add("design", caption, self._design_extra(name, params, image_path))
+
+    @pyqtSlot(int, str)
+    def rebuildDesign(self, row: int, values_json: str) -> None:
+        """Slider released: rebuild the design with the new values (no Claude involved) and update its card."""
+        if self._busy or row in self._rebuilding:
+            return
+        try:
+            info = json.loads(self._history[row]["extra"])
+            values = {k: float(v) for k, v in json.loads(values_json).items()}
+        except (IndexError, KeyError, ValueError):
+            return
+        self._rebuilding.add(row)
+        for p in info["params"]:
+            if p["name"] in values:
+                p["value"] = values[p["name"]]
+        info["state"] = "building"
+        self._change(row, "extra", json.dumps(info))
+
+        def work():
+            try:
+                result = cura_tools.rebuild_design(info["name"], values)
+                info["state"] = ""
+                info["image"] = self._image_url(result.get("preview_path") or "")
+                info["note"] = f"Rebuilt in {result.get('build_seconds')} s"
+                changed = ", ".join(f"{k} = {v:g}" for k, v in values.items())
+                self._notes.append(f"The user changed design '{info['name']}' with its sliders ({changed}); "
+                                   f"the .scad file and the model on the plate are updated.")
+            except Exception as e:
+                info["state"] = "error"
+                info["note"] = str(e)[:300]
+            finally:
+                self._rebuilding.discard(row)
+                self._change(row, "extra", json.dumps(info))
+        threading.Thread(target=work, name="ClaudeAssistantRebuild", daemon=True).start()
+
     @pyqtSlot(str)
     def openUrl(self, url: str) -> None:
         from PyQt6.QtCore import QUrl
@@ -489,6 +608,8 @@ class ClaudeAssistant(QObject, Extension):
         if self._busy:
             return
         self._session_id = None
+        self._conversation_cost = 0.0
+        self._notes = []
         with self._rows_lock:
             self._rows = 0
             self._history = []
@@ -519,11 +640,27 @@ class ClaudeAssistant(QObject, Extension):
             self._add("error", f"Could not start: {e}")
             return
         self._add("user", prompt)
+        content = []
+        for path in self._attachments:
+            try:
+                media, data, shown = self._encode_image(path)
+                content.append({"type": "image", "source": {"type": "base64", "media_type": media, "data": data}})
+                self._show_image(shown, f"You attached {os.path.basename(path)}")
+            except Exception as e:
+                self._add("error", f"Couldn't attach {os.path.basename(path)}: {e}")
+        self._attachments = []
+        self.attachmentsChanged.emit()
+        text = prompt
+        if self._notes:
+            text = "[Note from the Cura plugin: " + " ".join(self._notes) + "]\n\n" + prompt
+            self._notes = []
+        content.append({"type": "text", "text": text})
+        message = json.dumps({"type": "user", "message": {"role": "user", "content": content}})
         self._set_busy(True)
         mcp_config = json.dumps({"mcpServers": {"cura": {
             "type": "http", "url": self._server.url, "headers": {"Authorization": f"Bearer {self._server.token}"}}}})
         web_tools = "WebSearch,WebFetch" if plugin_settings.allow_web() else ""
-        cmd = [claude, "-p", prompt, "--output-format", "stream-json", "--verbose",
+        cmd = [claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                "--include-partial-messages",
                "--thinking-display", "summarized" if plugin_settings.show_thinking() else "omitted",
                "--mcp-config", mcp_config, "--strict-mcp-config",
@@ -533,10 +670,10 @@ class ClaudeAssistant(QObject, Extension):
             cmd += ["--model", plugin_settings.model()]
         if self._session_id:
             cmd += ["--resume", self._session_id]
-        threading.Thread(target=self._run, args=(cmd, workdir), name="ClaudeAssistantRun", daemon=True).start()
+        threading.Thread(target=self._run, args=(cmd, workdir, message), name="ClaudeAssistantRun", daemon=True).start()
 
     # ---- Claude Code run (worker thread) ------------------------------------------------------------------------
-    def _run(self, cmd, workdir) -> None:
+    def _run(self, cmd, workdir, message: str) -> None:
         code = -1
         self._stream_rows = {}      # content-block index -> [row, text] while a message streams
         self._streamed_ids = set()  # message ids whose text/thinking already arrived as deltas
@@ -544,8 +681,12 @@ class ClaudeAssistant(QObject, Extension):
         self._current_msg = None
         try:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            self._proc = subprocess.Popen(cmd, cwd=workdir, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                          stderr=subprocess.PIPE, creationflags=flags)
+            env = dict(os.environ)
+            env["MCP_TOOL_TIMEOUT"] = "1800000"  # slicing several variants or a big design can take minutes
+            self._proc = subprocess.Popen(cmd, cwd=workdir, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE, creationflags=flags, env=env)
+            self._proc.stdin.write((message + "\n").encode("utf-8"))
+            self._proc.stdin.close()
             for raw in self._proc.stdout:
                 line = raw.decode("utf-8", errors="replace").strip()
                 if line:
@@ -580,6 +721,16 @@ class ClaudeAssistant(QObject, Extension):
                      f"move to {args['move_to']}" if args.get("move_to") else "",
                      f"move by {args['move_by']}" if args.get("move_by") else ""]
             return f"Transforming {args.get('name', '')}: " + ", ".join(p for p in parts if p)
+        if name == "send_to_printer":
+            return "Sending to the printer" + (" (upload only)" if args.get("start") is False else "")
+        if name == "print_control":
+            return f"{str(args.get('action', '')).capitalize()} on {args.get('printer', '')}"
+        if name == "compare_slices":
+            return "Comparing " + ", ".join(v.get("label", "?") for v in args.get("variants") or [])
+        if name == "change_machine_gcode":
+            return f"Proposing a new {args.get('which', '')} G-code"
+        if name == "add_region":
+            return f"Adding a {str(args.get('kind', '')).replace('_', ' ')} to {args.get('attach_to', '')}"
         if name == "view_plate":
             return "Looking at the plate (" + ", ".join(args.get("views") or ["iso"]) + ")"
         if name == "set_settings":
@@ -640,8 +791,17 @@ class ClaudeAssistant(QObject, Extension):
                         self._change(row, "extra", "error" if block.get("is_error") else "ok")
         elif kind == "result":
             secs = (ev.get("duration_ms") or 0) / 1000
-            self._add("status", f"Done in {secs:.0f} s" if ev.get("subtype") == "success"
-                      else f"Stopped: {ev.get('subtype')}")
+            u = ev.get("usage") or {}
+            tokens_in = (u.get("input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0) + \
+                (u.get("cache_read_input_tokens") or 0)
+            tokens_out = u.get("output_tokens") or 0
+            cost = float(ev.get("total_cost_usd") or 0)
+            self._conversation_cost += cost
+            k = lambda n: f"{n / 1000:.1f}k" if n >= 1000 else str(n)
+            usage = f" · {k(tokens_in)} tokens in, {k(tokens_out)} out · ≈ ${cost:.3f}" + \
+                (f" (conversation ≈ ${self._conversation_cost:.2f})" if self._conversation_cost > cost else "")
+            self._add("status", (f"Done in {secs:.0f} s" if ev.get("subtype") == "success"
+                                 else f"Stopped: {ev.get('subtype')}") + (usage if u else ""))
 
     @pyqtSlot(int)
     def _finished(self, _code: int) -> None:
