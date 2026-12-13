@@ -18,6 +18,9 @@ OPENSCAD_PATH = PREFIX + "openscad_path"
 ALLOW_WEB = PREFIX + "allow_web"
 SHOW_THINKING = PREFIX + "show_thinking"
 MODEL = PREFIX + "model"
+EFFORT = PREFIX + "effort"
+EFFORT_OPTIONS = [("", "Default"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"),
+                  ("max", "Max")]
 RESUME = PREFIX + "resume_after_restart"  # set when the plugin restarts Cura, for the "Cura restarted" note
 RESTORE_CHAT = PREFIX + "restore_chat"
 RESTORE_PLATE = PREFIX + "restore_plate"
@@ -58,6 +61,7 @@ def register() -> None:
     prefs.addPreference(ALLOW_WEB, True)
     prefs.addPreference(SHOW_THINKING, True)
     prefs.addPreference(MODEL, "")
+    prefs.addPreference(EFFORT, "")
     prefs.addPreference(RESUME, "")
     prefs.addPreference(RESTORE_CHAT, True)
     prefs.addPreference(RESTORE_PLATE, True)
@@ -99,6 +103,11 @@ def restore_chat() -> bool:
 
 def restore_plate() -> bool:
     return _prefs().getValue(RESTORE_PLATE) in (True, "True", "true")
+
+
+def effort() -> str:
+    value = str(_prefs().getValue(EFFORT) or "")
+    return value if value in [v for v, _ in EFFORT_OPTIONS] else ""
 
 
 def model() -> str:

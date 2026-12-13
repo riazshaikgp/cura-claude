@@ -339,6 +339,21 @@ class ClaudeAssistant(QObject, Extension):
                                                                     plugin_settings.MODEL_OPTIONS[index][0])
             self.settingsChanged.emit()
 
+    @pyqtProperty("QVariantList", constant=True)
+    def effortOptions(self):
+        return [{"label": label} for _, label in plugin_settings.EFFORT_OPTIONS]
+
+    @pyqtProperty(int, notify=settingsChanged)
+    def effortIndex(self) -> int:
+        return [v for v, _ in plugin_settings.EFFORT_OPTIONS].index(plugin_settings.effort())
+
+    @effortIndex.setter
+    def effortIndex(self, index: int) -> None:
+        if 0 <= index < len(plugin_settings.EFFORT_OPTIONS):
+            CuraApplication.getInstance().getPreferences().setValue(plugin_settings.EFFORT,
+                                                                    plugin_settings.EFFORT_OPTIONS[index][0])
+            self.settingsChanged.emit()
+
     @pyqtProperty(str, notify=activeModelChanged)
     def activeModel(self) -> str:
         """The model Claude Code reported for the last prompt (e.g. claude-opus-5-5)."""
@@ -725,6 +740,8 @@ class ClaudeAssistant(QObject, Extension):
                "--append-system-prompt", SYSTEM_PROMPT + (BOSL2_PROMPT if plugin_settings.bosl2_folder() else "")]
         if plugin_settings.model():
             cmd += ["--model", plugin_settings.model()]
+        if plugin_settings.effort():
+            cmd += ["--effort", plugin_settings.effort()]
         if self._session_id:
             cmd += ["--resume", self._session_id]
         threading.Thread(target=self._run, args=(cmd, workdir, message), name="ClaudeAssistantRun", daemon=True).start()

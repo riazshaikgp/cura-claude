@@ -797,14 +797,50 @@ Rectangle
                 Layout.fillWidth: true
                 spacing: UM.Theme.getSize("narrow_margin").width
 
-                Cura.TextField
+                Rectangle
                 {
-                    id: promptField
                     Layout.fillWidth: true
-                    placeholderText: manager.inConversation ? "Follow-up…" : "Ask Claude…"
-                    enabled: !manager.busy
-                    onAccepted: sendButton.clicked()
-                    Keys.onEscapePressed: focus = false
+                    Layout.preferredHeight: Math.min(Math.max(promptField.implicitHeight, UM.Theme.getSize("setting_control").height),
+                                                     6 * UM.Theme.getSize("setting_control").height)
+                    color: UM.Theme.getColor("setting_control")
+                    border.width: UM.Theme.getSize("default_lining").width
+                    border.color: promptField.activeFocus ? UM.Theme.getColor("text_field_border_active")
+                                                          : UM.Theme.getColor("setting_control_border")
+                    radius: UM.Theme.getSize("setting_control_radius").width
+
+                    ScrollView
+                    {
+                        anchors.fill: parent
+                        clip: true
+                        TextArea
+                        {
+                            id: promptField
+                            property string placeholderTextValue: manager.inConversation ? "Follow-up… (Shift+Enter for a new line)"
+                                                                                       : "Ask Claude… (Shift+Enter for a new line)"
+                            placeholderText: placeholderTextValue
+                            placeholderTextColor: UM.Theme.getColor("text_inactive")
+                            wrapMode: TextEdit.Wrap
+                            selectByMouse: true
+                            enabled: !manager.busy
+                            font: UM.Theme.getFont("default")
+                            color: UM.Theme.getColor("setting_control_text")
+                            selectionColor: UM.Theme.getColor("text_selection")
+                            background: null
+                            Keys.onReturnPressed: function(event)
+                            {
+                                if (event.modifiers & Qt.ShiftModifier) { event.accepted = false; return }
+                                event.accepted = true
+                                sendButton.clicked()
+                            }
+                            Keys.onEnterPressed: function(event)
+                            {
+                                if (event.modifiers & Qt.ShiftModifier) { event.accepted = false; return }
+                                event.accepted = true
+                                sendButton.clicked()
+                            }
+                            Keys.onEscapePressed: focus = false
+                        }
+                    }
                 }
                 Cura.SecondaryButton
                 {
@@ -843,6 +879,17 @@ Rectangle
                     currentIndex: manager.modelIndex
                     enabled: !manager.busy
                     onActivated: function(index) { manager.modelIndex = index }
+                }
+                UM.Label { text: "Effort"; color: UM.Theme.getColor("text_inactive") }
+                Cura.ComboBox
+                {
+                    Layout.preferredWidth: 110 * screenScaleFactor
+                    height: UM.Theme.getSize("setting_control").height
+                    model: manager.effortOptions
+                    textRole: "label"
+                    currentIndex: manager.effortIndex
+                    enabled: !manager.busy
+                    onActivated: function(index) { manager.effortIndex = index }
                 }
                 UM.Label
                 {
