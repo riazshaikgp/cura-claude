@@ -64,6 +64,10 @@ SYSTEM_PROMPT = """You are working inside UltiMaker Cura for the user, through t
   back on the plate; arrange_plate lets Cura arrange everything. Check the returned bounds and outside_build_area.
   To make a part print better, think about which face should be down (largest flat face, fewest overhangs) and
   say why you rotated it. All of these are undoable with Ctrl+Z.
+- check_model checks a model (closed mesh, holes, wrong-facing faces, parts, wall thickness against the nozzle)
+  and scores orientations by the support they need; with orient=true it turns the model to the best one and
+  shows before/after. Use it when a model is loaded for printing or the user asks how to place it.
+- The user can press "Undo this reply" under any reply; you'll be told when they did.
 - view_plate shows you the plate as the user sees it in Cura (current camera or iso/front/top/left/right). Use it
   after loading, rotating or arranging to check the result, and when the user asks what something looks like.
   In the Preview stage after slicing it shows the sliced layers instead.
@@ -128,6 +132,10 @@ class ClaudeAssistant(QObject, Extension):
         self._notes = []  # things the user did outside the chat (e.g. design sliders), told to Claude next time
         self._conversation_cost = 0.0
         self._rebuilding = set()
+        self._snapshots = {}
+        self._snapshot_id = 0
+        self._run_snapshot = 0
+        self._run_ended_row = True
         self._bosl2_progress = ""
         self._openscad_progress = ""
         self._openscadProgress.connect(self._setOpenscadProgress)
@@ -213,6 +221,8 @@ class ClaudeAssistant(QObject, Extension):
                     extra = "" if extra == "streaming" else "error"
                 if kind == "approval" and extra == "pending":
                     extra = "expired"
+                if kind == "status" and extra.startswith("snap:"):
+                    extra = ""
                 if kind == "design":
                     try:
                         info = json.loads(extra)
@@ -757,6 +767,29 @@ class ClaudeAssistant(QObject, Extension):
                 self._change(row, "extra", json.dumps(info))
         threading.Thread(target=work, name="ClaudeAssistantRebuild", daemon=True).start()
 
+    @pyqtSlot(int, int)
+    def undoReply(self, row: int, snapshot_id: int) -> None:
+        """Put the plate and settings back as they were before that prompt (later changes go too)."""
+        if self._busy:
+            return
+        snap = self._snapshots.get(snapshot_id)
+        if snap is None:
+            self._add("error", "That undo point is no longer available (only the last 30 prompts, this Cura session).")
+            return
+        try:
+            result = cura_tools.restore_snapshot(snap)
+        except Exception as e:
+            self._add("error", f"Undo failed: {e}")
+            return
+        later = [k for k in self._snapshots if k > snapshot_id]
+        self._change(row, "extra", "undone")
+        self._add("status", f"Undone: back to how things were at {result['restored_to']} ("
+                            + "; ".join(result["done"]) + ")" + (". Later replies' changes were undone too." if later else ""))
+        self._notes.append(f"The user pressed 'Undo this reply': the plate and settings are back as they were at "
+                           f"{result['restored_to']}, before an earlier prompt ({'; '.join(result['done'])}). "
+                           "Check get_scene / list_changes before relying on earlier results.")
+        self._save_state()
+
     @pyqtSlot(str)
     def openUrl(self, url: str) -> None:
         from PyQt6.QtCore import QUrl
@@ -811,6 +844,16 @@ class ClaudeAssistant(QObject, Extension):
         except Exception as e:
             self._add("error", f"Could not start: {e}")
             return
+        try:
+            self._snapshot_id += 1
+            self._snapshots[self._snapshot_id] = cura_tools.take_snapshot()
+            for old in [k for k in self._snapshots if k <= self._snapshot_id - 30]:
+                del self._snapshots[old]  # keep the last 30
+            self._run_snapshot = self._snapshot_id
+        except Exception as e:
+            self._run_snapshot = 0
+            Logger.log("w", f"Claude Assistant: couldn't take a snapshot before the prompt: {e}")
+        self._run_ended_row = False
         self._add("user", prompt)
         content = []
         for path in self._attachments:
@@ -912,6 +955,8 @@ class ClaudeAssistant(QObject, Extension):
             return f"Saving profile '{args.get('name', '')}'"
         if name == "use_profile":
             return f"Switching to profile '{args.get('name', '')}'"
+        if name == "check_model":
+            return f"Checking {args.get('name', '')}" + (" and finding its best orientation" if args.get("orient") else "")
         if name == "view_plate":
             return "Looking at the plate (" + ", ".join(args.get("views") or ["iso"]) + ")"
         if name == "set_settings":
@@ -982,11 +1027,16 @@ class ClaudeAssistant(QObject, Extension):
             usage = f" · {k(tokens_in)} tokens in, {k(tokens_out)} out · ≈ ${cost:.3f}" + \
                 (f" (conversation ≈ ${self._conversation_cost:.2f})" if self._conversation_cost > cost else "")
             self._add("status", (f"Done in {secs:.0f} s" if ev.get("subtype") == "success"
-                                 else f"Stopped: {ev.get('subtype')}") + (usage if u else ""))
+                                 else f"Stopped: {ev.get('subtype')}") + (usage if u else ""),
+                      f"snap:{self._run_snapshot}" if self._run_snapshot else "")
+            self._run_ended_row = True
 
     @pyqtSlot(int)
     def _finished(self, _code: int) -> None:
         self._proc = None
+        if not self._run_ended_row and self._run_snapshot:  # stopped or failed: still offer the undo
+            self._add("status", "Ended without a reply", f"snap:{self._run_snapshot}")
+        self._run_ended_row = True
         self._set_busy(False)
         self._save_state()
         if self._restart_pending:

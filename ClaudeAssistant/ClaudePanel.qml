@@ -786,13 +786,38 @@ Rectangle
             Component
             {
                 id: statusMsg
-                UM.Label
+                Column
                 {
                     width: parent ? parent.width : 0
-                    wrapMode: Text.WordWrap
-                    color: (msg ? msg.kind : "") === "error" ? UM.Theme.getColor("error") : UM.Theme.getColor("text_inactive")
-                    font: UM.Theme.getFont("small")
-                    text: (msg ? msg.body : "")
+                    property string extra: msg ? msg.extra : ""
+                    UM.Label
+                    {
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                        color: (msg ? msg.kind : "") === "error" ? UM.Theme.getColor("error") : UM.Theme.getColor("text_inactive")
+                        font: UM.Theme.getFont("small")
+                        text: msg ? msg.body : ""
+                    }
+                    UM.Label
+                    {
+                        visible: parent.extra.indexOf("snap:") === 0 || parent.extra === "undone"
+                        font: UM.Theme.getFont("small")
+                        textFormat: Text.StyledText
+                        linkColor: manager.busy ? UM.Theme.getColor("text_inactive") : UM.Theme.getColor("text_link")
+                        text: parent.extra === "undone" ? "↶ undone"
+                              : "<a href=\"undo\">↶ Undo this reply</a>"
+                        onLinkActivated: function(link)
+                        {
+                            if (!manager.busy && parent.extra.indexOf("snap:") === 0)
+                                manager.undoReply(row, parseInt(parent.extra.substring(5)))
+                        }
+                        UM.ToolTip
+                        {
+                            visible: undoHover.containsMouse && parent.extra.indexOf("snap:") === 0
+                            text: "Put the plate and settings back as they were before this prompt. Changes from later replies are undone too."
+                        }
+                        MouseArea { id: undoHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton; cursorShape: Qt.PointingHandCursor }
+                    }
                 }
             }
 

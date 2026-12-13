@@ -422,6 +422,190 @@ def view_plate(args: Dict[str, Any]) -> Dict[str, Any]:
             "plate": get_scene({}), "_images": paths}
 
 
+# ---- snapshots for "Undo this reply" --------------------------------------------------------------------------------
+# Main thread only (called directly by the plugin, never through on_main). A snapshot keeps the scene nodes themselves:
+# Cura keeps removed nodes alive, so a removed object can be put back exactly.
+
+def _in_scene(node) -> bool:
+    root = _app().getController().getScene().getRoot()
+    while node is not None:
+        if node is root:
+            return True
+        node = node.getParent()
+    return False
+
+
+def _profile_name(gs) -> str:
+    qc = gs.qualityChanges
+    return qc.getName() if qc.getId() != "empty_quality_changes" else gs.quality.getName()
+
+
+def take_snapshot() -> Dict[str, Any]:
+    gs, extruders = _stacks()
+    nodes = []
+    for n in _objects():
+        stack = n.callDecoration("getStack")
+        top = stack.getTop() if stack is not None else None
+        nodes.append({"node": n, "parent": n.getParent(), "transform": n.getLocalTransformation(),
+                      "settings": {k: top.getProperty(k, "value") for k in top.getAllKeys()} if top else {}})
+    return {"machine": gs.getId(), "profile": _profile_name(gs),
+            "user": {st.getId(): {k: st.userChanges.getProperty(k, "value") for k in st.userChanges.getAllKeys()}
+                     for st in [gs] + list(extruders)},
+            "gcode": {k: gs.definitionChanges.getProperty(k, "value") for k in GCODE_KEYS.values()},
+            "nodes": nodes, "time": time.strftime("%H:%M:%S")}
+
+
+def restore_snapshot(snap: Dict[str, Any]) -> Dict[str, Any]:
+    from UM.Operations.AddSceneNodeOperation import AddSceneNodeOperation
+    from UM.Operations.RemoveSceneNodeOperation import RemoveSceneNodeOperation
+    from cura.Machines.ContainerTree import ContainerTree
+    app, done = _app(), []
+    mm = app.getMachineManager()
+    if _stacks()[0].getId() != snap["machine"]:
+        if app.getContainerRegistry().findContainerStacks(id=snap["machine"]):
+            mm.setActiveMachine(snap["machine"])
+            done.append("switched back to the earlier printer")
+    gs, extruders = _stacks()
+    if _profile_name(gs) != snap["profile"]:
+        tree = ContainerTree.getInstance()
+        custom = [g for g in tree.getCurrentQualityChangesGroups() if g.name == snap["profile"]]
+        built = [g for g in tree.getCurrentQualityGroups().values() if g.name == snap["profile"] and g.is_available]
+        if custom:
+            mm.setQualityChangesGroup(custom[0], no_dialog=True)
+        elif built:
+            mm.setQualityGroup(built[0], no_dialog=True)
+        done.append(f"profile back to {snap['profile']}")
+        gs, extruders = _stacks()
+    changed = 0
+    for st in [gs] + list(extruders):
+        want = snap["user"].get(st.getId())
+        if want is None:
+            continue
+        uc = st.userChanges
+        for k in list(uc.getAllKeys()):
+            if k not in want:
+                uc.removeInstance(k)
+                changed += 1
+        for k, v in want.items():
+            if k not in uc.getAllKeys() or uc.getProperty(k, "value") != v:
+                st.setProperty(k, "value", v)
+                changed += 1
+    if changed:
+        done.append(f"{changed} setting override(s) put back")
+    for key, value in snap["gcode"].items():
+        if gs.definitionChanges.getProperty(key, "value") != value and value is not None:
+            gs.definitionChanges.setProperty(key, "value", value)
+            done.append(f"{'start' if 'start' in key else 'end'} G-code put back")
+    # objects added since the snapshot go (only the top-most of each added branch; children go with it)
+    kept = {id(e["node"]) for e in snap["nodes"]}
+    added = [n for n in _objects() if id(n) not in kept]
+    tops = [n for n in added if not any(a is n.getParent() for a in added)]
+    for n in tops:
+        RemoveSceneNodeOperation(n).push()
+    if added:
+        done.append(f"removed {len(added)} object(s) added since")
+    root = app.getController().getScene().getRoot()
+    restored_nodes = 0
+    for e in snap["nodes"]:  # parents come before their children in this list
+        node = e["node"]
+        if not _in_scene(node):
+            parent = e["parent"] if e["parent"] is not None and _in_scene(e["parent"]) else root
+            AddSceneNodeOperation(node, parent).push()
+            restored_nodes += 1
+    if restored_nodes:
+        done.append(f"brought back {restored_nodes} removed object(s)")
+    moved = 0
+    for e in snap["nodes"]:
+        node = e["node"]
+        if node.getLocalTransformation() != e["transform"]:
+            node.setTransformation(e["transform"])
+            moved += 1
+        stack = node.callDecoration("getStack")
+        if stack is not None:
+            top = stack.getTop()
+            for k in list(top.getAllKeys()):
+                if k not in e["settings"]:
+                    top.removeInstance(k)
+            for k, v in e["settings"].items():
+                if k not in top.getAllKeys() or top.getProperty(k, "value") != v:
+                    _set_node_setting(node, k, v)
+    if moved:
+        done.append(f"put {moved} object(s) back in place")
+    app.getController().getScene().sceneChanged.emit(root)
+    return {"restored_to": snap["time"], "done": done or ["nothing had changed"]}
+
+
+# ---- model check and automatic orientation ------------------------------------------------------------------------
+
+def _mesh_in_printer_frame(node):
+    """Main thread: the node's mesh as world-space vertices in the printer frame, and its faces (or None)."""
+    import numpy
+    mesh = node.getMeshData()
+    if mesh is None:
+        raise ValueError(f"{node.getName()} has no mesh")
+    world = mesh.getTransformed(node.getWorldTransformation())
+    v = numpy.asarray(world.getVertices(), dtype=numpy.float64)
+    faces = numpy.asarray(world.getIndices()) if world.hasIndices() else None
+    return numpy.column_stack((v[:, 0], -v[:, 2], v[:, 1])), faces
+
+
+def check_model(args: Dict[str, Any]) -> Dict[str, Any]:
+    import numpy
+    from . import mesh_check
+    name = str(args.get("name", ""))
+    orient = bool(args.get("orient", False))
+
+    def read():
+        node = _find_one(name, args.get("which"))
+        if _node_kind(node) != "model":
+            raise ValueError(f"{name} is a {_node_kind(node).replace('_', ' ')}, not a model")
+        gs, extruders = _stacks()
+        nozzle = float(extruders[0].getProperty("machine_nozzle_size", "value") or 0.4)
+        angle = float(extruders[0].getProperty("support_angle", "value") or 50)
+        support_on = bool(gs.getProperty("support_enable", "value"))
+        verts, faces = _mesh_in_printer_frame(node)
+        return verts, faces, nozzle, angle, support_on
+    verts, faces, nozzle, angle, support_on = on_main(read)
+    mesh = mesh_check.build_mesh(verts, faces)
+    report = {"object": name, "nozzle_mm": nozzle, "support_angle_deg": angle, "support_enabled": support_on,
+              "check": mesh_check.check(mesh, nozzle)}
+    rotation, summary, table = mesh_check.best_orientation(mesh, angle)
+    report["orientation"] = {**summary, "candidates": table}
+    best, current = summary["best"], summary["current"]
+    better = best["orientation"] != "as it is" and (
+        current["support_volume_cm3"] - best["support_volume_cm3"] > 0.05 or
+        (current["support_volume_cm3"] <= 0.05 and best["contact_area_mm2"] > current["contact_area_mm2"] * 1.5 + 5))
+    report["orientation"]["verdict"] = ("a better orientation exists" if better
+                                        else "the current orientation is already as good as the candidates")
+    images = []
+    quiet = bool(args.get("quiet"))
+    if orient and better:
+        images += view_plate({"views": ["iso"], "quiet": quiet})["_images"]
+
+        def apply():
+            from UM.Math.Matrix import Matrix
+            from UM.Math.Quaternion import Quaternion
+            from UM.Operations.GravityOperation import GravityOperation
+            from UM.Operations.RotateOperation import RotateOperation
+            node = _find_one(name, args.get("which"))
+            m = numpy.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]], dtype=float)
+            r4 = numpy.eye(4)
+            r4[:3, :3] = m @ rotation @ m.T
+            RotateOperation(node, Quaternion.fromMatrix(Matrix(r4)), rotate_around_point=_center(node)).push()
+            GravityOperation(node).push()
+            return {"bounds_mm": _box(node),
+                    "outside_build_area": bool(getattr(node, "isOutsideBuildArea", lambda: False)())}
+        report["applied"] = {"turned to": best["orientation"], **on_main(apply),
+                             "undo": "Ctrl+Z in Cura (two steps: rotate, drop)"}
+        time.sleep(0.3)
+        images += view_plate({"views": ["iso"], "quiet": quiet})["_images"]
+        report["pictures"] = "before and after, iso view"
+    elif orient:
+        report["applied"] = "nothing: the current orientation is already the best of the candidates"
+    report["_images"] = images
+    return report
+
+
 def arrange_plate(_args: Dict[str, Any]) -> Dict[str, Any]:
     on_main(lambda: _app().arrangeAll())
     time.sleep(2.0)  # Cura arranges in a background job
@@ -1876,6 +2060,17 @@ TOOLS = [
           "width": {"type": "integer", "description": "Picture width in pixels (default 1280)"},
           "quiet": {"type": "boolean", "description": "Don't show the picture in the chat"}},
           "additionalProperties": False}}, view_plate),
+    ({"name": "check_model",
+      "description": "Check a model on the plate: closed mesh, holes or bad edges, faces pointing the wrong way, "
+                     "separate parts, size, volume, and wall thickness against the nozzle (thinnest, 5th percentile, "
+                     "share of surface thinner than one or two line widths). Also scores orientations (resting on "
+                     "each bounding-box side and its largest flat faces) by the support they need at the current "
+                     "support angle. With orient=true it turns the model to the best one if that clearly saves "
+                     "support, drops it on the plate, and shows before/after pictures (undoable with Ctrl+Z).",
+      "inputSchema": {"type": "object", "properties": {
+          "name": {"type": "string"}, "which": {"type": "integer"},
+          "orient": {"type": "boolean", "description": "Apply the best orientation (default false: only report)"}},
+          "required": ["name"], "additionalProperties": False}}, check_model),
     ({"name": "arrange_plate",
       "description": "Let Cura arrange all objects on the plate (its own Arrange All). Returns the plate afterwards.",
       "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}, arrange_plate),

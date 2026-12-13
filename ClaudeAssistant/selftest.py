@@ -14,11 +14,15 @@ from . import cura_tools as t
 from . import settings as plugin_settings
 
 TEST_NAME = "claude_selftest"
+# A "T": a stem with a wider plate on top. As built the plate overhangs, so the best orientation is upside down.
 TEST_SCAD = """// Claude Assistant self-test part (deleted after the test)
 size = 20; // [10:1:40] Size
 difference() {
-    cube([size, size, 8]);
-    translate([size / 2, size / 2, -1]) cylinder(d = 5, h = 10, $fn = 32);
+    union() {
+        translate([size / 4, size / 4, 0]) cube([size / 2, size / 2, 8]);
+        translate([0, 0, 8]) cube([size, size, 3]);
+    }
+    translate([size / 2, size / 2, -1]) cylinder(d = 4, h = 14, $fn = 32);
 }
 """
 
@@ -73,6 +77,11 @@ def run(report: Callable[[str], None], claude_exe: Optional[str] = None, mcp_url
                 t.add_region({"kind": "support_blocker", "attach_to": part, "label": "Selftest blocker",
                               "center_mm": {"x": 0, "y": 0, "z": 4}, "size_mm": {"x": 5, "y": 5, "z": 5}})))
             step("Look at the plate", lambda: f"{len(t.view_plate({'views': ['current'], 'quiet': True})['_images'])} picture")
+            step("Model check", lambda: (lambda r: f"problems: {', '.join(r['check']['problems'])}; "
+                                                   f"thinnest wall {r['check']['wall thickness'].get('min_mm')} mm")(
+                t.check_model({"name": part})))
+            step("Automatic orientation", lambda: _auto_orient(part))
+            step("Undo this reply (snapshot and restore)", lambda: _snapshot_round_trip(part))
         step("Change a setting and undo", _change_and_undo)
         step("Slice", lambda: (lambda r: f"{r['print_time']}, {r['material_weight_g']} g")(t.slice_and_report({})),
              warn_only=True)
@@ -95,7 +104,40 @@ def run(report: Callable[[str], None], claude_exe: Optional[str] = None, mcp_url
     return lines
 
 
-def _change_and_undo() -> str:
+def _auto_orient(part: str) -> str:
+    r = t.check_model({"name": part, "orient": True, "quiet": True})
+    applied = r.get("applied")
+    if not isinstance(applied, dict):
+        raise RuntimeError(f"expected the T-shaped part to be turned over, got: {applied}")
+    before = r["orientation"]["current"]["support_volume_cm3"]
+    after = r["orientation"]["best"]["support_volume_cm3"]
+    if after >= before:
+        raise RuntimeError(f"support didn't go down ({before} → {after} cm³)")
+    return f"turned to '{applied['turned to']}', support {before} → {after} cm³, {len(r.get('_images', []))} pictures"
+
+
+def _snapshot_round_trip(part: str) -> str:
+    def state():
+        scene = t.get_scene({})["objects"]
+        return (sorted(o["name"] for o in scene), {o["name"]: o["bounds_mm"] for o in scene},
+                json.dumps(t.list_changes({})["unsaved_overrides"], sort_keys=True, default=str))
+    before = state()
+    snap = t.on_main(t.take_snapshot)
+    key = "infill_sparse_density"
+    value = t.get_settings({"keys": [key]})[key]["value"]
+    t.set_settings({"changes": {key: float(value) + 2}})
+    t.transform_object({"name": part, "move_by": {"x": 7}})
+    t.add_region({"kind": "support_blocker", "attach_to": part, "label": "Selftest blocker 2",
+                  "center_mm": {"x": 0, "y": 0, "z": 2}, "size_mm": {"x": 4, "y": 4, "z": 4}})
+    if state() == before:
+        raise RuntimeError("the test changes didn't take effect")
+    result = t.on_main(lambda: t.restore_snapshot(snap))
+    after = state()
+    for label, a, b in (("objects", before[0], after[0]), ("positions", before[1], after[1]),
+                        ("settings", before[2], after[2])):
+        if a != b:
+            raise RuntimeError(f"{label} differ after the restore: {result['done']}")
+    return "; ".join(result["done"])
     key = "infill_sparse_density"
     original = t.get_settings({"keys": [key]})[key]["value"]
     t.set_settings({"changes": {key: float(original) + 1}})
@@ -136,7 +178,7 @@ def _clean_up(lines: List[str], report) -> None:
         names = [n["name"] for n in t.get_scene({})["objects"]]
         # removing the test part also removes the blocker attached to it
         leftovers = [TEST_NAME + ".stl"] if TEST_NAME + ".stl" in names else \
-            [n for n in names if n == "Selftest blocker"]
+            [n for n in names if n.startswith("Selftest blocker")]
         if leftovers:
             t.remove_objects({"names": leftovers})
         folder = plugin_settings.designs_folder()
