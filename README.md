@@ -24,5 +24,6 @@ OpenSCAD location (found automatically when installed in Program Files).
 Planned: move/scale/rotate/replace models, start/end G-code (with confirmation).
 Needs Claude Code signed in on the command line (`claude auth login`).
 
-A Model drop-down under the prompt picks the Claude model (Default, Opus, Sonnet, Haiku, Fable: Claude Code aliases for
-the newest of each); the line beside it shows the model that answered last.
+A Model drop-down under the prompt picks the Claude model (Default, Opus, Sonnet, Haiku: Claude Code aliases for
+the newest of each; Fable is left out because it needs usage credits on a Pro plan); the line beside it shows the
+model that answered last.

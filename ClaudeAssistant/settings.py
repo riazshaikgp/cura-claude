@@ -19,7 +19,7 @@ SHOW_THINKING = PREFIX + "show_thinking"
 MODEL = PREFIX + "model"
 
 # Claude Code model aliases (each points at the newest model of that family); "" = Claude Code's default.
-MODEL_OPTIONS = [("", "Default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku"), ("fable", "Fable")]
+MODEL_OPTIONS = [("", "Default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")]
 
 
 def _prefs():
