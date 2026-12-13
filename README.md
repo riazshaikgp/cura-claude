@@ -6,6 +6,8 @@ the "Claude" button next to Slice or Extensions → Claude Assistant → Show / 
 are served by an MCP server inside the plugin on 127.0.0.1 (random port, per-session bearer token).
 
 - `ClaudeAssistant/` is the plugin (copy it to `%APPDATA%\cura\5.11\plugins\ClaudeAssistant\ClaudeAssistant` with `install.ps1`, Cura closed).
+- Or build `dist\ClaudeAssistant-<version>.curapackage` with `uv run --python 3.12 python build_package.py` and drag it
+  onto Cura's window; Cura installs it (replacing an `install.ps1` copy) when it restarts.
 - `ClaudeAssistant/workspace_CLAUDE.md` is copied to `%LOCALAPPDATA%\ClaudeAssistant\workspace\CLAUDE.md`, the folder Claude Code runs in.
 - `tests/test_mcp_with_claude.py` checks the tool server against the real Claude Code CLI with a fake tool.
 
