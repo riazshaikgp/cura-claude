@@ -86,6 +86,7 @@ class ClaudeAssistant(QObject, Extension):
         self._button = None
         self._rows = 0
         self._rows_lock = threading.RLock()
+        self._history = []  # the panel's rows, saved to state.json
         self._active_model = ""
         self._busy = False
         self._session_id: Optional[str] = None
@@ -117,19 +118,78 @@ class ClaudeAssistant(QObject, Extension):
         if self._button is not None:
             app.addAdditionalComponent("saveButton", self._button.findChild(QObject, "claudeAssistantButton"))
         self._ensurePanel()
-        self._resume_after_restart()
+        self._restore_state()
 
-    def _resume_after_restart(self) -> None:
+    # ---- state across Cura restarts -----------------------------------------------------------------------------
+    @staticmethod
+    def _state_path() -> str:
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        return os.path.join(base, "ClaudeAssistant", "state.json")
+
+    def _save_state(self, with_plate: bool = True) -> None:
+        """Conversation (session id + rows) and, when asked, the plate. Called after each reply and at shutdown."""
+        try:
+            state = {"version": 1, "saved": time.strftime("%Y-%m-%d %H:%M:%S"), "session_id": self._session_id}
+            with self._rows_lock:
+                state["messages"] = list(self._history[-400:])
+            old = self._load_state()
+            state["plate"] = cura_tools.plate_state() if with_plate else old.get("plate", [])
+            path = self._state_path()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(state, f, ensure_ascii=False)
+            os.replace(tmp, path)
+        except Exception as e:
+            Logger.log("w", f"Claude Assistant: could not save state: {e}")
+
+    def _load_state(self) -> dict:
+        try:
+            with open(self._state_path(), encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def _restore_state(self) -> None:
         prefs = CuraApplication.getInstance().getPreferences()
-        session = str(prefs.getValue(plugin_settings.RESUME) or "")
-        if session:
-            prefs.setValue(plugin_settings.RESUME, "")
-            self._session_id = session
+        restarted = bool(prefs.getValue(plugin_settings.RESUME))
+        prefs.setValue(plugin_settings.RESUME, "")
+        state = self._load_state()
+        if plugin_settings.restore_chat() and (state.get("messages") or state.get("session_id")):
+            for m in state.get("messages", []):
+                kind, extra = m.get("kind", "status"), m.get("extra", "")
+                if extra in ("streaming", "running"):
+                    extra = "" if extra == "streaming" else "error"
+                if kind == "approval" and extra == "pending":
+                    extra = "expired"
+                self._add(kind, m.get("text", ""), extra)
+            self._session_id = state.get("session_id")
             self.busyChanged.emit()
+        plate = state.get("plate") or []
+        if plugin_settings.restore_plate() and plate:
+            def done(restored: int, wanted: int) -> None:
+                if wanted:
+                    self._add("status", f"Put back {restored} of {wanted} object(s) on the plate from last time."
+                              + ("" if restored == wanted else " Some files have moved or failed to load."))
+            self._restore_plate_when_ready(plate, done, tries=90)
+        if restarted:
             prefs.setValue("claude_assistant/visible", True)
             self.panelVisibleChanged.emit()
-            self._add("status", "Cura restarted. The conversation continues: Claude remembers it, "
-                                "though earlier messages aren't shown here.")
+            self._add("status", "Cura restarted. The conversation continues.")
+        elif self._history:
+            self._add("status", f"Conversation from {state.get('saved', 'last time')} restored. "
+                                "Press New to start a fresh one.")
+
+    def _restore_plate_when_ready(self, plate, done, tries: int) -> None:
+        """Cura drops model loads made before its printer and build volume are set up, so wait for those."""
+        from PyQt6.QtCore import QTimer
+        app = CuraApplication.getInstance()
+        if app.getGlobalContainerStack() is not None and app.getBuildVolume() is not None:
+            QTimer.singleShot(1000, lambda: cura_tools.restore_plate(plate, done))
+        elif tries > 0:
+            QTimer.singleShot(1000, lambda: self._restore_plate_when_ready(plate, done, tries - 1))
+        else:
+            self._add("status", "Couldn't put the plate back: Cura wasn't ready.")
 
     def _ensurePanel(self) -> bool:
         if self._panel is not None:
@@ -232,6 +292,24 @@ class ClaudeAssistant(QObject, Extension):
         return self._active_model
 
     @pyqtProperty(bool, notify=settingsChanged)
+    def restoreChat(self) -> bool:
+        return plugin_settings.restore_chat()
+
+    @restoreChat.setter
+    def restoreChat(self, value: bool) -> None:
+        CuraApplication.getInstance().getPreferences().setValue(plugin_settings.RESTORE_CHAT, bool(value))
+        self.settingsChanged.emit()
+
+    @pyqtProperty(bool, notify=settingsChanged)
+    def restorePlate(self) -> bool:
+        return plugin_settings.restore_plate()
+
+    @restorePlate.setter
+    def restorePlate(self, value: bool) -> None:
+        CuraApplication.getInstance().getPreferences().setValue(plugin_settings.RESTORE_PLATE, bool(value))
+        self.settingsChanged.emit()
+
+    @pyqtProperty(bool, notify=settingsChanged)
     def showThinking(self) -> bool:
         return plugin_settings.show_thinking()
 
@@ -296,11 +374,15 @@ class ClaudeAssistant(QObject, Extension):
         with self._rows_lock:
             row = self._rows
             self._rows += 1
+            self._history.append({"kind": kind, "text": text, "extra": extra})
             self.messageAdded.emit(kind, text, extra)
         return row
 
     def _change(self, row: int, role: str, value: str) -> None:
-        self.messageChanged.emit(row, role, value)
+        with self._rows_lock:
+            if 0 <= row < len(self._history):
+                self._history[row]["text" if role == "text" else "extra"] = value
+            self.messageChanged.emit(row, role, value)
 
     def _show_image(self, path: str, caption: str) -> None:
         from PyQt6.QtCore import QUrl
@@ -348,9 +430,8 @@ class ClaudeAssistant(QObject, Extension):
         if not os.path.isfile(exe):
             self._add("error", f"Can't restart: Cura's program file wasn't found ({exe}). Please restart Cura yourself.")
             return
-        files = cura_tools.plate_files()
-        if self._session_id:
-            app.getPreferences().setValue(plugin_settings.RESUME, self._session_id)
+        files = [] if plugin_settings.restore_plate() else cura_tools.plate_files()
+        app.getPreferences().setValue(plugin_settings.RESUME, "1")
         q = lambda text: "'" + text.replace("'", "''") + "'"
         arg_string = " ".join('"' + f + '"' for f in files)
         # Wait (up to 10 min) for this Cura to exit; start a new one only if it really has, so a cancelled exit
@@ -402,8 +483,10 @@ class ClaudeAssistant(QObject, Extension):
         self._session_id = None
         with self._rows_lock:
             self._rows = 0
+            self._history = []
             self.chatCleared.emit()
         self.busyChanged.emit()
+        self._save_state()
 
     @pyqtSlot()
     def stop(self) -> None:
@@ -546,6 +629,7 @@ class ClaudeAssistant(QObject, Extension):
     def _finished(self, _code: int) -> None:
         self._proc = None
         self._set_busy(False)
+        self._save_state()
         if self._restart_pending:
             self._restart_pending = False
             self._do_restart()
@@ -569,6 +653,7 @@ class ClaudeAssistant(QObject, Extension):
         return workdir
 
     def _shutdown(self) -> None:
+        self._save_state()  # the scene is still there while Cura shuts down
         self.stop()
         if self._server:
             self._server.stop()

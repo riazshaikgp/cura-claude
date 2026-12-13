@@ -776,6 +776,80 @@ def plate_files() -> List[str]:
     return files
 
 
+# ---- saving and restoring the plate across Cura restarts -----------------------------------------------------------
+
+def plate_state() -> List[Dict[str, Any]]:
+    """Main thread: each object loaded from a file, with its file, name, position, orientation and scale."""
+    out = []
+    for n in _objects():
+        mesh = n.getMeshData()
+        f = mesh.getFileName() if mesh is not None else None
+        if not f or not os.path.isfile(f):
+            continue  # made inside Cura (no file to reload)
+        p, o, s = n.getPosition(), n.getOrientation(), n.getScale()
+        out.append({"file": f, "name": n.getName(), "position": [p.x, p.y, p.z],
+                    "orientation": [o.x, o.y, o.z, o.w], "scale": [s.x, s.y, s.z]})
+    return out
+
+
+def restore_plate(entries: List[Dict[str, Any]], done: Optional[Callable[[int, int], None]] = None) -> None:
+    """Main thread: load the saved files again and put each object back where it was. Runs asynchronously;
+    done(restored, wanted) is called at the end."""
+    from PyQt6.QtCore import QTimer
+    from UM.Math.Quaternion import Quaternion
+    from UM.Math.Vector import Vector
+    entries = [e for e in entries if os.path.isfile(e.get("file", ""))]
+    if not entries:
+        if done:
+            done(0, 0)
+        return
+    app = _app()
+    files = []
+    for e in entries:
+        if os.path.normcase(e["file"]) not in [os.path.normcase(f) for f in files]:
+            files.append(e["file"])
+    key = lambda path: os.path.normcase(os.path.abspath(path))
+    waiting = {key(f): sum(1 for e in entries if key(e["file"]) == key(f)) for f in files}  # loads still to come
+    state = {"applied": False}
+
+    def apply():
+        if state["applied"]:
+            return
+        state["applied"] = True
+        try:
+            app.fileLoaded.disconnect(on_loaded)
+        except (TypeError, RuntimeError):
+            pass
+        used, restored = set(), 0
+        for e in entries:
+            for n in _objects():
+                mesh = n.getMeshData()
+                f = mesh.getFileName() if mesh is not None else None
+                if id(n) in used or not f or os.path.normcase(f) != os.path.normcase(e["file"]):
+                    continue
+                used.add(id(n))
+                n.setScale(Vector(*e["scale"]))
+                n.setOrientation(Quaternion(*e["orientation"]))
+                n.setPosition(Vector(*e["position"]))
+                restored += 1
+                break
+        if done:
+            done(restored, len(entries))
+
+    def on_loaded(file_name):
+        k = key(file_name)
+        if waiting.get(k, 0) > 0:
+            waiting[k] -= 1
+        if not any(waiting.values()):
+            QTimer.singleShot(1500, apply)  # objects are placed and arranged just after fileLoaded
+
+    app.fileLoaded.connect(on_loaded)
+    for f in files:
+        for _ in range(waiting[key(f)]):  # once per object made from this file
+            app.readLocalFile(QUrl.fromLocalFile(f), project_mode="open_as_model", add_to_recent_files=False)
+    QTimer.singleShot(90000, apply)  # give up waiting after 90 s and place whatever has loaded
+
+
 def _moonraker_instances() -> Dict[str, Dict[str, Any]]:
     """Printers set up in Cura's MoonrakerConnection plugin: {cura printer name: {url, api_key}}."""
     raw = on_main(lambda: _app().getPreferences().getValue("moonraker/instances"))

@@ -30,3 +30,8 @@ Needs Claude Code signed in on the command line (`claude auth login`).
 A Model drop-down under the prompt picks the Claude model (Default, Opus, Sonnet, Haiku: Claude Code aliases for
 the newest of each; Fable is left out because it needs usage credits on a Pro plan); the line beside it shows the
 model that answered last.
+
+State across Cura restarts (`%LOCALAPPDATA%\ClaudeAssistant\state.json`, saved after every reply and when Cura closes):
+the chat rows and Claude session id, and the plate (each object's file, position, orientation, scale). At start the
+chat is shown again and continues, and the objects are reloaded and put back once Cura's printer and build volume
+are ready. Both can be switched off in the settings. Objects made inside Cura and per-object settings aren't kept.

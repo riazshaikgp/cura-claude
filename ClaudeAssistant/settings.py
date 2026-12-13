@@ -17,7 +17,9 @@ OPENSCAD_PATH = PREFIX + "openscad_path"
 ALLOW_WEB = PREFIX + "allow_web"
 SHOW_THINKING = PREFIX + "show_thinking"
 MODEL = PREFIX + "model"
-RESUME = PREFIX + "resume_after_restart"  # Claude session id to continue after a restart by the plugin
+RESUME = PREFIX + "resume_after_restart"  # set when the plugin restarts Cura, for the "Cura restarted" note
+RESTORE_CHAT = PREFIX + "restore_chat"
+RESTORE_PLATE = PREFIX + "restore_plate"
 
 # Claude Code model aliases (each points at the newest model of that family); "" = Claude Code's default.
 MODEL_OPTIONS = [("", "Default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")]
@@ -56,6 +58,8 @@ def register() -> None:
     prefs.addPreference(SHOW_THINKING, True)
     prefs.addPreference(MODEL, "")
     prefs.addPreference(RESUME, "")
+    prefs.addPreference(RESTORE_CHAT, True)
+    prefs.addPreference(RESTORE_PLATE, True)
     if not str(prefs.getValue(MODEL_FOLDERS) or "").strip():
         prefs.setValue(MODEL_FOLDERS, _default_model_folder())
     if not str(prefs.getValue(DESIGNS_FOLDER) or "").strip():
@@ -86,6 +90,14 @@ def allow_web() -> bool:
 
 def show_thinking() -> bool:
     return _prefs().getValue(SHOW_THINKING) in (True, "True", "true")
+
+
+def restore_chat() -> bool:
+    return _prefs().getValue(RESTORE_CHAT) in (True, "True", "true")
+
+
+def restore_plate() -> bool:
+    return _prefs().getValue(RESTORE_PLATE) in (True, "True", "true")
 
 
 def model() -> str:

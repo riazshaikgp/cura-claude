@@ -230,6 +230,26 @@ Rectangle
                     color: UM.Theme.getColor("text_inactive")
                 }
 
+                UM.CheckBox
+                {
+                    text: "Continue the last conversation when Cura starts"
+                    checked: manager.restoreChat
+                    onClicked: manager.restoreChat = checked
+                }
+                UM.CheckBox
+                {
+                    text: "Put the plate's models back when Cura starts"
+                    checked: manager.restorePlate
+                    onClicked: manager.restorePlate = checked
+                }
+                UM.Label
+                {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: "Models are reloaded from their files and put back where they were. Objects made inside Cura, and per-object settings, aren't kept."
+                    color: UM.Theme.getColor("text_inactive")
+                }
+
                 UM.Label { text: "Web"; font: UM.Theme.getFont("default_bold") }
                 UM.CheckBox
                 {
