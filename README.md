@@ -12,6 +12,8 @@ are served by an MCP server inside the plugin on 127.0.0.1 (random port, per-ses
 Tools: `get_printer`, `get_scene`, `get_settings`, `search_settings`, `slice_and_report`; `set_settings`,
 `reset_settings`, `undo_settings_change` (user-changes layer only, Cura's hard limits enforced, no `machine_*`);
 `transform_object` (rotate/mirror/scale/move in the printer frame, then drop to the plate), `arrange_plate`;
+`view_plate` (pictures of Cura's 3D view from the current camera or iso/front/top/left/right, Claude panel hidden
+while capturing, camera restored; shown in the chat and sent to Claude);
 `clear_plate`, `remove_objects` (undoable with Ctrl+Z); `search_marketplace`, `install_plugin` (download, MD5 check,
 then an Install/Decline card in the chat: only the user's click installs; Cura loads it after a restart);
 `restart_cura` (Restart now / Not now card; Cura exits through its own exit checks once the reply ends, a hidden

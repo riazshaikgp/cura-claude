@@ -341,6 +341,86 @@ def transform_object(args: Dict[str, Any]) -> Dict[str, Any]:
     return on_main(work)
 
 
+# ---- looking at the plate -----------------------------------------------------------------------------------------
+# Captures Cura's own window (the plate as the user sees it) from Cura's standard camera views, with the Claude panel
+# hidden for the moment of capture, then puts the user's camera back exactly as it was.
+
+# Set by the plugin: the panel item, so it can be hidden while capturing.
+panel_item: Optional[Callable[[], Any]] = None
+
+CAMERA_VIEWS = {"iso": ("3d", 0), "front": ("home", 0), "top": ("y", 90), "left": ("x", 90), "right": ("x", -90)}
+
+
+def _views_folder() -> str:
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    folder = os.path.join(base, "ClaudeAssistant", "views")
+    os.makedirs(folder, exist_ok=True)
+    for f in sorted(os.listdir(folder))[:-60]:  # keep the last 60 pictures
+        try:
+            os.remove(os.path.join(folder, f))
+        except OSError:
+            pass
+    return folder
+
+
+def view_plate(args: Dict[str, Any]) -> Dict[str, Any]:
+    views = [str(v) for v in (args.get("views") or ["iso"])][:5]
+    bad = [v for v in views if v != "current" and v not in CAMERA_VIEWS]
+    if bad:
+        raise ValueError(f"unknown view(s) {bad}; use current, {', '.join(CAMERA_VIEWS)}")
+    width = max(480, min(int(args.get("width", 1280)), 1920))
+    controller = on_main(lambda: _app().getController())
+
+    def save_camera():
+        cam = controller.getScene().getActiveCamera()
+        tool = controller.getTool("CameraTool")
+        return {"transform": cam.getLocalTransformation(), "zoom": cam.getZoomFactor(),
+                "origin": tool.getOrigin() if tool else None}
+
+    def restore_camera(saved):
+        cam = controller.getScene().getActiveCamera()
+        tool = controller.getTool("CameraTool")
+        if tool is not None and saved["origin"] is not None:
+            tool.setOrigin(saved["origin"])
+        cam.setTransformation(saved["transform"])
+        cam.setZoomFactor(saved["zoom"])
+
+    def grab(path):
+        from PyQt6.QtCore import QCoreApplication, Qt
+        win = _app().getMainWindow()
+        panel = panel_item() if panel_item else None
+        if panel is not None:
+            panel.setProperty("opacity", 0.0)
+        QCoreApplication.processEvents()
+        try:
+            img = win.grabWindow()
+        finally:
+            if panel is not None:
+                panel.setProperty("opacity", 1.0)
+        if img.isNull():
+            raise RuntimeError("Cura returned an empty picture of its window")
+        if img.width() > width:
+            img = img.scaledToWidth(width, Qt.TransformationMode.SmoothTransformation)
+        img.save(path, "PNG")
+        return path
+
+    saved = on_main(save_camera)
+    folder, stamp, paths = _views_folder(), time.strftime("%Y%m%d-%H%M%S"), []
+    try:
+        for v in views:
+            if v != "current":
+                on_main(lambda v=v: controller.setCameraRotation(*CAMERA_VIEWS[v]))
+                time.sleep(0.4)  # let Cura draw a frame from the new angle
+            paths.append(on_main(lambda v=v: grab(os.path.join(folder, f"plate_{stamp}_{v}.png"))))
+    finally:
+        on_main(lambda: restore_camera(saved))
+    if paths and show_image:
+        show_image(paths[0], "Build plate (" + ", ".join(views) + ")")
+    return {"views": views, "note": "pictures of Cura's window: the 3D view with the plate, plus Cura's own panels "
+                                    "around it; the Claude panel is hidden while capturing",
+            "plate": get_scene({}), "_images": paths}
+
+
 def arrange_plate(_args: Dict[str, Any]) -> Dict[str, Any]:
     on_main(lambda: _app().arrangeAll())
     time.sleep(2.0)  # Cura arranges in a background job
@@ -1082,6 +1162,17 @@ TOOLS = [
                       "additionalProperties": False},
           "drop_to_plate": {"type": "boolean", "description": "Put the bottom on the plate afterwards (default true)"}},
           "required": ["name"], "additionalProperties": False}}, transform_object),
+    ({"name": "view_plate",
+      "description": "Look at the build plate: pictures of Cura's 3D view (as the user sees it, with the plate and "
+                     "build volume) from the current camera or Cura's standard views iso, front, top, left, right. "
+                     "The user's camera is put back afterwards. Use it to check orientation, placement, supports "
+                     "or what a model looks like. Also returns the object list.",
+      "inputSchema": {"type": "object", "properties": {
+          "views": {"type": "array", "items": {"type": "string",
+                                               "enum": ["current", "iso", "front", "top", "left", "right"]},
+                    "description": "Default ['iso']; up to 5"},
+          "width": {"type": "integer", "description": "Picture width in pixels (default 1280)"}},
+          "additionalProperties": False}}, view_plate),
     ({"name": "arrange_plate",
       "description": "Let Cura arrange all objects on the plate (its own Arrange All). Returns the plate afterwards.",
       "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}, arrange_plate),

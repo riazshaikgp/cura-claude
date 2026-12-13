@@ -64,6 +64,9 @@ SYSTEM_PROMPT = """You are working inside UltiMaker Cura for the user, through t
   back on the plate; arrange_plate lets Cura arrange everything. Check the returned bounds and outside_build_area.
   To make a part print better, think about which face should be down (largest flat face, fewest overhangs) and
   say why you rotated it. All of these are undoable with Ctrl+Z.
+- view_plate shows you the plate as the user sees it in Cura (current camera or iso/front/top/left/right). Use it
+  after loading, rotating or arranging to check the result, and when the user asks what something looks like.
+  In the Preview stage after slicing it shows the sliced layers instead.
 - You cannot edit the printers' start/end G-code yet.
 - Lengths are mm, temperatures °C, speeds mm/s. Keep answers short; the user reads them in a small panel."""
 
@@ -103,6 +106,7 @@ class ClaudeAssistant(QObject, Extension):
         cura_tools.show_image = self._show_image
         cura_tools.request_approval = self._request_approval
         cura_tools.schedule_restart = self.restartCura
+        cura_tools.panel_item = lambda: self._panel
         self._restart_pending = False
         self._approvals = {}  # row -> [threading.Event, answer]
         prefs.addPreference("claude_assistant/visible", False)
@@ -576,6 +580,8 @@ class ClaudeAssistant(QObject, Extension):
                      f"move to {args['move_to']}" if args.get("move_to") else "",
                      f"move by {args['move_by']}" if args.get("move_by") else ""]
             return f"Transforming {args.get('name', '')}: " + ", ".join(p for p in parts if p)
+        if name == "view_plate":
+            return "Looking at the plate (" + ", ".join(args.get("views") or ["iso"]) + ")"
         if name == "set_settings":
             return "Changing settings: " + ", ".join(f"{k} = {v}" for k, v in (args.get("changes") or {}).items())
         shown = {k: v for k, v in args.items() if k not in ("scad",)}
