@@ -177,8 +177,13 @@ def slice_and_report(args: Dict[str, Any]) -> Dict[str, Any]:
         if new_state == BackendState.Processing:
             state["seen_processing"] = True
         elif new_state == BackendState.Done:
-            state["result"] = "done"
-            finished.set()
+            # Cura also reports Done at once when asked to slice while an automatic slice is still running
+            # ("slice unnecessary"); a real finish clears _slicing in the same handler, so look once it's over.
+            def settle():
+                if not getattr(_app().getBackend(), "_slicing", False):
+                    state["result"] = "done"
+                    finished.set()
+            _app().callLater(settle)
         elif new_state in (BackendState.Error, BackendState.Disabled):
             state["result"] = "unable to slice (check for objects outside the build area or invalid settings)"
             finished.set()
@@ -452,6 +457,7 @@ def take_snapshot() -> Dict[str, Any]:
             "user": {st.getId(): {k: st.userChanges.getProperty(k, "value") for k in st.userChanges.getAllKeys()}
                      for st in [gs] + list(extruders)},
             "gcode": {k: gs.definitionChanges.getProperty(k, "value") for k in GCODE_KEYS.values()},
+            "post_processing": gs.getMetaDataEntry("post_processing_scripts", "") or "",
             "nodes": nodes, "time": time.strftime("%H:%M:%S")}
 
 
@@ -496,6 +502,9 @@ def restore_snapshot(snap: Dict[str, Any]) -> Dict[str, Any]:
         if gs.definitionChanges.getProperty(key, "value") != value and value is not None:
             gs.definitionChanges.setProperty(key, "value", value)
             done.append(f"{'start' if 'start' in key else 'end'} G-code put back")
+    if "post_processing" in snap and (gs.getMetaDataEntry("post_processing_scripts", "") or "") != snap["post_processing"]:
+        gs.setMetaDataEntry("post_processing_scripts", snap["post_processing"])  # the plugin reloads its list from this
+        done.append("post-processing scripts put back")
     # objects added since the snapshot go (only the top-most of each added branch; children go with it)
     kept = {id(e["node"]) for e in snap["nodes"]}
     added = [n for n in _objects() if id(n) not in kept]
@@ -1846,9 +1855,14 @@ def _live_state(cfg) -> Dict[str, Any]:
 
 
 def _sliced_gcode() -> str:
-    """Main thread: the current slice as G-code text, written by Cura's own G-code writer."""
+    """Main thread: the current slice as G-code text, written by Cura's own G-code writer.
+
+    First it announces a write the way Cura does when the user saves or prints (OutputDeviceManager.writeStarted),
+    so plugins that change the G-code then (Post Processing scripts, Arc Welder, Klipper Settings, ...) apply
+    their changes to the slice. Each of them marks the slice as done, so a later save doesn't apply them twice."""
     import io
     from UM.PluginRegistry import PluginRegistry
+    _app().getOutputDeviceManager().writeStarted.emit(_ClaudeOutput())
     writer = PluginRegistry.getInstance().getPluginObject("GCodeWriter")
     stream = io.StringIO()
     if not writer.write(stream, None):
@@ -1861,6 +1875,7 @@ def send_to_printer(args: Dict[str, Any]) -> Dict[str, Any]:
     name, cfg = _pick_printer("")
     report = slice_and_report({})  # always send what's on the plate now, freshly sliced
     gcode = on_main(_sliced_gcode)
+    on_write = on_main(_gcode_changes_on_write)
     plan = on_main(_calibration_on_plate)
     calibration = None
     if plan:
@@ -1887,6 +1902,7 @@ def send_to_printer(args: Dict[str, Any]) -> Dict[str, Any]:
              f"Nozzle {temps[0]} °C, bed {temps[1]} °C",
              f"Printer now: {live['state']}, nozzle {live['nozzle']} °C, bed {live['bed']} °C",
              (f"Calibration tower ({calibration['kind']}): " + ", ".join(calibration["changes"])) if calibration else "",
+             ("Applied to the G-code: " + "; ".join(on_write)) if on_write else "",
              "<b>Check that the bed is clear before starting.</b>"],
             accept="Start print", decline="Don't print",
             approved="Starting the print.", declined="Not printed.")) if request_approval else None
@@ -1903,7 +1919,7 @@ def send_to_printer(args: Dict[str, Any]) -> Dict[str, Any]:
                              f"multipart/form-data; boundary={boundary}", timeout=180)
     return {"printer": name, "file": file_name, "uploaded_bytes": len(gcode.encode("utf-8")),
             "print_started": bool(result.get("print_started")), "slice": report, "calibration": calibration,
-            "note": "Cura's post-processing scripts are not applied to files sent this way"}
+            "applied_on_write": on_write}
 
 
 def print_control(args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1995,6 +2011,447 @@ def printer_status(args: Dict[str, Any]) -> Dict[str, Any]:
                     entry["time_left_estimate"] = _fmt_secs(ps.get("print_duration", 0) / progress - ps.get("print_duration", 0))
         out[name] = entry
     return {"printers": out}
+
+
+# ---- other plugins: Post Processing scripts, installed plugins, automatic slicing ----------------------------------
+# Plugins hook into Cura in three ways the tools here use: settings they add to Cura's setting tree (Arc Welder,
+# Klipper Settings: set_settings changes those like any other setting), changes they make to the G-code when a
+# file is written (OutputDeviceManager.writeStarted: Post Processing, Arc Welder, Klipper Settings; send_to_printer
+# announces its write the same way), and Extensions-menu items that open their own windows (open_plugin_window).
+
+def _ClaudeOutput():
+    """A stand-in output device for plugins listening to writeStarted (they read its type and id at most)."""
+    from UM.OutputDevice.OutputDevice import OutputDevice
+
+    class ClaudeAssistantOutput(OutputDevice):
+        def requestWrite(self, *args, **kwargs):
+            raise NotImplementedError("Claude Assistant writes G-code itself")
+    device = ClaudeAssistantOutput("claude_assistant")
+    device.setName("Claude Assistant")
+    return device
+
+
+def _post_processing():
+    """Main thread: Cura's Post Processing plugin object, with every script it knows loaded."""
+    from UM.PluginRegistry import PluginRegistry
+    try:
+        pp = PluginRegistry.getInstance().getPluginObject("PostProcessingPlugin")
+    except Exception:
+        pp = None
+    if pp is None or not hasattr(pp, "_script_list"):
+        raise RuntimeError("Cura's Post Processing plugin isn't loaded (Extensions > Post Processing is missing)")
+    pp.loadAllScripts()
+    return pp
+
+
+def _script_entry(script, index: int) -> Dict[str, Any]:
+    data = script.getSettingData()
+    values = {}
+    for key in data.get("settings", {}):
+        if script._stack is not None and script._stack.getProperty(key, "enabled") is False:
+            continue
+        values[key] = script.getSettingValueByKey(key)
+    return {"index": index, "script": data.get("key"), "name": data.get("name"), "settings": values}
+
+
+def _script_definitions(script_cls) -> List[Dict[str, Any]]:
+    data = script_cls().getSettingData()
+    out = []
+    for key, d in data.get("settings", {}).items():
+        entry = {"key": key, "label": d.get("label"), "type": d.get("type"), "default": d.get("default_value")}
+        for field in ("unit", "minimum_value", "maximum_value", "enabled"):
+            if d.get(field) not in (None, ""):
+                entry[field if field != "enabled" else "shown_when"] = d[field]
+        if d.get("options"):
+            entry["options"] = d["options"]
+        if d.get("description"):
+            entry["description"] = re.sub(r"\s+", " ", str(d["description"]))[:240]
+        out.append(entry)
+    return out
+
+
+def get_post_processing(args: Dict[str, Any]) -> Dict[str, Any]:
+    want = str(args.get("script") or "").strip()
+
+    def work():
+        pp = _post_processing()
+        out = {"printer": _stacks()[0].getName(),
+               "active": [_script_entry(s, i) for i, s in enumerate(pp._script_list)],
+               "available": [{"script": k, "name": pp._script_labels.get(k, k)} for k in sorted(pp._loaded_scripts)]}
+        if want:
+            key = _script_key(pp, want)
+            out["script_settings"] = {"script": key, "name": pp._script_labels.get(key, key),
+                                      "settings": _script_definitions(pp._loaded_scripts[key])}
+        return out
+    return on_main(work)
+
+
+def _script_key(pp, want: str) -> str:
+    for key in pp._loaded_scripts:
+        if want.lower() in (key.lower(), str(pp._script_labels.get(key, "")).lower()):
+            return key
+    raise ValueError(f"no post-processing script '{want}'; available: {sorted(pp._loaded_scripts)}")
+
+
+def _set_script_values(script, values: Dict[str, Any]) -> List[str]:
+    if script._definition is None or script._instance is None:
+        raise RuntimeError("the script didn't initialise")
+    changed = []
+    for key, raw in (values or {}).items():
+        defs = script._definition.findDefinitions(key=key)
+        if not defs:
+            raise ValueError(f"'{key}' is not a setting of {script.getSettingData().get('key')}; "
+                             f"its settings: {list(script.getSettingData().get('settings', {}))}")
+        value = _coerce(defs[0], raw)
+        for limit, bad in (("minimum_value", lambda v, m: v < m), ("maximum_value", lambda v, m: v > m)):
+            m = script._stack.getProperty(key, limit)
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and isinstance(m, (int, float)) \
+                    and bad(value, m):
+                raise ValueError(f"{key} = {value} is outside the script's limit ({limit.split('_')[0]} {m})")
+        script._instance.setProperty(key, "value", value)
+        changed.append(f"{key} = {value}")
+    return changed
+
+
+def set_post_processing(args: Dict[str, Any]) -> Dict[str, Any]:
+    action = str(args.get("action", ""))
+    if action not in ("add", "change", "remove", "move", "clear"):
+        raise ValueError("action is one of add, change, remove, move, clear")
+
+    def work():
+        pp = _post_processing()
+        scripts = pp._script_list
+
+        def index_arg(name: str = "index") -> int:
+            if args.get(name) is None:
+                raise ValueError(f"give {name} (0-{len(scripts) - 1}) from get_post_processing")
+            i = int(args[name])
+            if not 0 <= i < len(scripts):
+                raise ValueError(f"{name} {i} is out of range; there are {len(scripts)} active script(s)")
+            return i
+
+        did = ""
+        if action == "add":
+            key = _script_key(pp, str(args.get("script") or ""))
+            pp.addScriptToList(key)
+            try:
+                changed = _set_script_values(scripts[-1], args.get("settings") or {})
+            except Exception:
+                pp.removeScriptByIndex(len(scripts) - 1)
+                raise
+            did = f"added {pp._script_labels.get(key, key)}" + (f" ({', '.join(changed)})" if changed else "")
+        elif action == "change":
+            i = index_arg()
+            if not args.get("settings"):
+                raise ValueError("give settings to change")
+            did = f"changed {scripts[i].getSettingData().get('name')}: " + \
+                ", ".join(_set_script_values(scripts[i], args["settings"]))
+        elif action == "remove":
+            i = index_arg()
+            name = scripts[i].getSettingData().get("name")
+            pp.removeScriptByIndex(i)
+            did = f"removed {name}"
+        elif action == "move":
+            i, j = index_arg(), index_arg("to_index")
+            name = scripts[i].getSettingData().get("name")
+            script = scripts.pop(i)
+            scripts.insert(j, script)
+            pp.scriptListChanged.emit()
+            did = f"moved {name} to position {j}"
+        else:
+            count = len(scripts)
+            while scripts:
+                pp.removeScriptByIndex(len(scripts) - 1)
+            did = f"removed all {count} script(s)"
+        pp.writeScriptsToStack()  # stored with the printer, as the Post Processing window does when it closes
+        pp.selectedIndexChanged.emit()
+        _app().getGlobalContainerStack().propertyChanged.emit("post_processing_plugin", "value")  # re-slice
+        return {"done": did, "printer": _stacks()[0].getName(),
+                "active": [_script_entry(s, i) for i, s in enumerate(pp._script_list)],
+                "note": "Scripts run in this order whenever this printer's G-code is saved, sent with "
+                        "send_to_printer or printed from Cura; they stay until removed."}
+    return on_main(work)
+
+
+def _gcode_changes_on_write() -> List[str]:
+    """Main thread: what plugins change in this printer's G-code when it's written, for the print card."""
+    gs = _stacks()[0]
+    out = []
+    try:
+        for s in _post_processing()._script_list:
+            e = _script_entry(s, 0)
+            text = ", ".join(f"{k} {v}" for k, v in e["settings"].items())
+            out.append(f"{e['name']}" + (f" ({text[:110]}{'…' if len(text) > 110 else ''})" if text else ""))
+    except RuntimeError:
+        pass
+    if gs.getProperty("arcwelder_enable", "value"):
+        out.append("Arc Welder (G2/G3 arcs)")
+    klipper = [d.label for d in gs.definition.findDefinitions()
+               if d.key.startswith("klipper_") and d.key.endswith("_enable") and gs.getProperty(d.key, "value")]
+    if klipper:
+        out.append("Klipper Settings: " + ", ".join(klipper))
+    return out
+
+
+def _plugin_setting_keys(path: str) -> List[Dict[str, Any]]:
+    """Setting keys a plugin adds, from the *.def.json files in its folder (Arc Welder, Klipper Settings, ...)."""
+    found: List[Dict[str, Any]] = []
+
+    def walk(tree: Dict[str, Any]):
+        for key, d in tree.items():
+            if not isinstance(d, dict):
+                continue
+            if "type" in d and d.get("type") != "category":
+                found.append({"key": key, "label": d.get("label"), "type": d.get("type")})
+            if isinstance(d.get("children"), dict):
+                walk(d["children"])
+    for root, _dirs, files in os.walk(path or ""):
+        for f in files:
+            if f.endswith(".def.json"):
+                try:
+                    with open(os.path.join(root, f), encoding="utf-8") as fh:
+                        data = json.load(fh)
+                except (OSError, ValueError):
+                    continue
+                walk(data.get("settings", data) if isinstance(data, dict) else {})
+    return found
+
+
+def _changes_gcode_on_write(path: str) -> bool:
+    for root, _dirs, files in os.walk(path or ""):
+        for f in files:
+            if f.endswith(".py"):
+                try:
+                    with open(os.path.join(root, f), encoding="utf-8", errors="replace") as fh:
+                        if "writeStarted" in fh.read():
+                            return True
+                except OSError:
+                    pass
+    return False
+
+
+def list_plugins(_args: Dict[str, Any]) -> Dict[str, Any]:
+    def work():
+        from UM.PluginRegistry import PluginRegistry
+        reg = PluginRegistry.getInstance()
+        gs = _stacks()[0]
+        plugins = []
+        for pid in sorted(reg.getInstalledPlugins()):
+            if pid == "ClaudeAssistant" or (reg.isBundledPlugin(pid) and pid != "PostProcessingPlugin"):
+                continue
+            meta = reg.getMetaData(pid).get("plugin", {})
+            path = reg.getPluginPath(pid)
+            entry = {"id": pid, "name": meta.get("name", pid), "version": meta.get("version"),
+                     "description": meta.get("description"), "active": reg.isActivePlugin(pid)}
+            if entry["active"]:
+                try:
+                    obj = reg.getPluginObject(pid)
+                    items = obj.getMenuItemList() if hasattr(obj, "getMenuItemList") else []
+                except Exception:
+                    items = []
+                if items:
+                    entry["menu_items"] = items
+            keys = _plugin_setting_keys(path)
+            if keys:
+                entry["settings"] = [dict(k, value=gs.getProperty(k["key"], "value")) for k in keys]
+            if pid != "PostProcessingPlugin" and _changes_gcode_on_write(path):
+                entry["changes_gcode_when_written"] = True
+            plugins.append(entry)
+        return {"plugins": plugins, "auto_slicing": bool(_app().getPreferences().getValue("general/auto_slice")),
+                "applied_when_gcode_is_written_now": _gcode_changes_on_write()}
+    return on_main(work)
+
+
+def open_plugin_window(args: Dict[str, Any]) -> Dict[str, Any]:
+    want = str(args.get("plugin", "")).strip().lower()
+    item = str(args.get("menu_item", "")).strip()
+
+    def work():
+        from UM.PluginRegistry import PluginRegistry
+        reg = PluginRegistry.getInstance()
+        matches = [p for p in reg.getActivePlugins()
+                   if want and (want == p.lower() or want == str(reg.getMetaData(p).get("plugin", {}).get("name", "")).lower())]
+        if not matches:
+            raise ValueError(f"no active plugin '{args.get('plugin')}'; see list_plugins")
+        obj = reg.getPluginObject(matches[0])
+        items = obj.getMenuItemList() if hasattr(obj, "getMenuItemList") else []
+        if not items:
+            raise ValueError(f"{matches[0]} has no window or menu item to open")
+        chosen = next((i for i in items if i.lower() == item.lower()), None) if item else (items[0] if len(items) == 1 else None)
+        if chosen is None:
+            raise ValueError(f"give menu_item, one of {items}")
+        obj.activateMenuItem(chosen)
+        return {"opened": f"{matches[0]}: {chosen}", "note": "the window is the user's to use; you can't see it"}
+    return on_main(work)
+
+
+def auto_slicing(args: Dict[str, Any]) -> Dict[str, Any]:
+    def work():
+        prefs = _app().getPreferences()
+        if args.get("enabled") is not None:
+            prefs.setValue("general/auto_slice", bool(args["enabled"]))
+        on = bool(prefs.getValue("general/auto_slice"))
+        return {"auto_slicing": on,
+                "note": "Cura re-slices after every change" if on else
+                        "Cura slices only when asked (Slice button, slice_and_report, send_to_printer); "
+                        "the Pause Backend plugin's button shows the same switch"}
+    return on_main(work)
+
+
+# ---- anti-warping tabs ("mouse ears") -----------------------------------------------------------------------------
+# Thin discs at a model's corners on the plate, attached to the model (they move with it and go when it's removed).
+# They are ordinary printed meshes: Cura's "Remove Mesh Intersection" keeps the overlap from being printed twice.
+
+def _disc_mesh(radius: float, height: float, segments: int = 40):
+    """A closed disc (cylinder) standing on y=0 in scene axes, with outward-facing triangles."""
+    import math
+    import numpy
+    from UM.Mesh.MeshBuilder import MeshBuilder
+    ring = [(radius * math.cos(2 * math.pi * i / segments), radius * math.sin(2 * math.pi * i / segments))
+            for i in range(segments)]
+    tris = []
+    for i in range(segments):
+        (x0, z0), (x1, z1) = ring[i], ring[(i + 1) % segments]
+        tris += [((0, 0, 0), (x0, 0, z0), (x1, 0, z1)), ((0, height, 0), (x0, height, z0), (x1, height, z1)),
+                 ((x0, 0, z0), (x1, 0, z1), (x1, height, z1)), ((x0, 0, z0), (x1, height, z1), (x0, height, z0))]
+    centre = numpy.array([0, height / 2, 0])
+    verts = []
+    for tri in tris:
+        a, b, c = (numpy.array(p, dtype=float) for p in tri)
+        if numpy.dot(numpy.cross(b - a, c - a), (a + b + c) / 3 - centre) < 0:
+            b, c = c, b
+        verts += [a, b, c]
+    mesh = MeshBuilder()
+    mesh.setVertices(numpy.asarray(verts, dtype=numpy.float32))
+    mesh.setIndices(numpy.arange(len(verts), dtype=numpy.int32).reshape(-1, 3))
+    mesh.calculateNormals()
+    return mesh.build()
+
+
+def _hull(points):
+    """Convex hull (counter-clockwise, monotone chain) of 2-D points."""
+    pts = sorted(set(map(tuple, points)))
+    if len(pts) < 3:
+        return pts
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    lower, upper = [], []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+    return lower[:-1] + upper[:-1]
+
+
+def tab_positions(footprint, max_corner_deg: float = 130.0, reach: float = 5.0, min_gap: float = 10.0):
+    """Corners of a footprint's convex hull worth a tab. Each hull point's angle is measured to the points `reach`
+    mm along the outline on either side, so a rounded corner still counts as a corner and a circle has none. Keeps
+    corners sharper than max_corner_deg, sharpest first, at least min_gap mm apart."""
+    import math
+    hull = [tuple(p) for p in _hull(footprint)]
+    n = len(hull)
+    if n < 3:
+        return []
+    edges = [math.hypot(hull[(i + 1) % n][0] - hull[i][0], hull[(i + 1) % n][1] - hull[i][1]) for i in range(n)]
+    reach = min(reach, sum(edges) / 4)
+
+    def along(i: int, step: int):
+        """The point `reach` mm from hull[i] along the outline, forwards (step 1) or backwards (step -1)."""
+        left, j = reach, i
+        while True:
+            k = (j + step) % n
+            length = edges[j] if step == 1 else edges[k]
+            if length >= left:
+                t = left / length if length else 0
+                return (hull[j][0] + (hull[k][0] - hull[j][0]) * t, hull[j][1] + (hull[k][1] - hull[j][1]) * t)
+            left -= length
+            j = k
+
+    corners = []
+    for i in range(n):
+        p, a, b = hull[i], along(i, -1), along(i, 1)
+        v1, v2 = (a[0] - p[0], a[1] - p[1]), (b[0] - p[0], b[1] - p[1])
+        norm = math.hypot(*v1) * math.hypot(*v2)
+        if norm == 0:
+            continue
+        angle = math.degrees(math.acos(max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / norm))))
+        if angle < max_corner_deg:
+            corners.append((angle, p))
+    picked = []
+    for _angle, p in sorted(corners, key=lambda c: c[0]):  # sharpest first
+        if all(math.hypot(p[0] - q[0], p[1] - q[1]) >= min_gap for q in picked):
+            picked.append(p)
+    return picked
+
+
+def add_tabs(args: Dict[str, Any]) -> Dict[str, Any]:
+    import numpy
+    diameter = float(args.get("diameter_mm", 10))
+    if not 3 <= diameter <= 40:
+        raise ValueError("diameter_mm is 3-40")
+    given = args.get("positions_mm") or []
+
+    def work():
+        from UM.Math.Vector import Vector
+        from UM.Operations.AddSceneNodeOperation import AddSceneNodeOperation
+        from UM.Operations.GroupedOperation import GroupedOperation
+        from UM.Operations.TranslateOperation import TranslateOperation
+        from cura.Operations.SetParentOperation import SetParentOperation
+        from cura.Scene.BuildPlateDecorator import BuildPlateDecorator
+        from cura.Scene.CuraSceneNode import CuraSceneNode
+        from cura.Scene.SliceableObjectDecorator import SliceableObjectDecorator
+        parent = _find_one(str(args.get("name", "")), args.get("which"))
+        if _node_kind(parent) != "model":
+            raise ValueError("tabs go on a model, not on a region")
+        gs, extruders = _stacks()
+        height = float(args.get("height_mm") or 0) or \
+            float(gs.getProperty("layer_height_0", "value")) + float(gs.getProperty("layer_height", "value"))
+        if not 0.1 <= height <= 3:
+            raise ValueError("height_mm is 0.1-3")
+        verts, _faces = _mesh_in_printer_frame(parent)
+        z0 = float(verts[:, 2].min())
+        if z0 > 0.5:
+            raise ValueError(f"{parent.getName()} isn't on the plate (lowest point {z0:.1f} mm)")
+        foot = verts[verts[:, 2] <= z0 + 0.3][:, :2]
+        if given:
+            spots = [(float(p["x"]), float(p["y"])) for p in given]
+        else:
+            spots = tab_positions(numpy.round(foot, 2).tolist(), float(args.get("max_corner_deg", 130)),
+                                  min_gap=diameter)
+            if not spots:
+                raise ValueError("the footprint has no sharp corners (round or blunt parts rarely lift there); "
+                                 "give positions_mm to place tabs anyway")
+        if len(spots) > 24:
+            raise ValueError(f"{len(spots)} tabs is too many; give positions_mm or a lower max_corner_deg")
+        op = GroupedOperation()
+        names = []
+        existing = sum(1 for n in _objects() if n.getParent() is parent and n.getName().startswith("Tab "))
+        for i, (x, y) in enumerate(spots, start=existing + 1):
+            node = CuraSceneNode()
+            node.setName(f"Tab {i} ({parent.getName()})")
+            node.setSelectable(True)
+            node.setCalculateBoundingBox(True)
+            node.setMeshData(_disc_mesh(diameter / 2, height))
+            node.calculateBoundingBoxMesh()
+            node.addDecorator(BuildPlateDecorator(_app().getMultiBuildPlateModel().activeBuildPlate))
+            node.addDecorator(SliceableObjectDecorator())
+            op.addOperation(AddSceneNodeOperation(node, _app().getController().getScene().getRoot()))
+            op.addOperation(SetParentOperation(node, parent))
+            op.addOperation(TranslateOperation(node, Vector(x, 0, -y), set_position=True))
+            names.append(node.getName())
+        op.push()
+        _app().getController().getScene().sceneChanged.emit(parent)
+        return {"added": names, "attached_to": parent.getName(), "diameter_mm": diameter, "height_mm": round(height, 2),
+                "centres_mm": [{"x": round(x, 1), "y": round(y, 1)} for x, y in spots],
+                "carve_multiple_volumes": gs.getProperty("carve_multiple_volumes", "value"),
+                "undo": "Ctrl+Z in Cura, or remove_objects with the tab names",
+                "note": "Tabs are printed as part of the model's first layers; the user trims them off after printing."}
+    return on_main(work)
 
 
 TOOLS = [
@@ -2272,6 +2729,65 @@ TOOLS = [
       "inputSchema": {"type": "object", "properties": {
           "printer": {"type": "string", "description": "Part of the printer's Cura name or host name; empty = all"}},
           "additionalProperties": False}}, printer_status),
+    ({"name": "get_post_processing",
+      "description": "Cura's Post Processing scripts (Extensions > Post Processing > Modify G-Code) for the active "
+                     "printer: the active scripts in run order with their settings, and every script available "
+                     "(Pause at Height, Filament Change, Change at Z / Tweak at Z, Time Lapse, Insert at Layer "
+                     "Change, Search and Replace, Display Progress on LCD, ...). Give script to also get that script's "
+                     "settings (key, type, default, options, limits, when it's shown) before adding or changing it.",
+      "inputSchema": {"type": "object", "properties": {
+          "script": {"type": "string", "description": "Script key or name, e.g. 'PauseAtHeight'"}},
+          "additionalProperties": False}}, get_post_processing),
+    ({"name": "set_post_processing",
+      "description": "Change the active printer's Post Processing scripts: add a script with settings, change an "
+                     "active script's settings, remove or move one (index from get_post_processing), or clear all. "
+                     "They're stored with the printer and run in order every time its G-code is written: saved in "
+                     "Cura, sent with send_to_printer (listed on the Start print card) or printed from Cura.",
+      "inputSchema": {"type": "object", "properties": {
+          "action": {"type": "string", "enum": ["add", "change", "remove", "move", "clear"]},
+          "script": {"type": "string", "description": "For add: script key or name"},
+          "index": {"type": "integer", "description": "For change / remove / move: position in the active list"},
+          "to_index": {"type": "integer", "description": "For move"},
+          "settings": {"type": "object", "description": "For add / change: {setting key: value}; unset keys keep "
+                                                         "the script's defaults"}},
+          "required": ["action"], "additionalProperties": False}}, set_post_processing),
+    ({"name": "list_plugins",
+      "description": "The plugins installed in Cura (not the bundled ones, except Post Processing): version, whether "
+                     "active, their Extensions-menu items, the settings they add with current values (change those "
+                     "with set_settings, e.g. arcwelder_enable, klipper_pressure_advance_enable), and whether they "
+                     "change the G-code when it's written. Also says what is applied to the G-code on write now and "
+                     "whether automatic slicing is on.",
+      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}, list_plugins),
+    ({"name": "open_plugin_window",
+      "description": "Open an installed plugin's window from its Extensions-menu item (e.g. HellaFusion, or Post "
+                     "Processing's 'Modify G-Code') for the user to work in. You can't see or operate the window.",
+      "inputSchema": {"type": "object", "properties": {
+          "plugin": {"type": "string", "description": "Plugin id or name from list_plugins"},
+          "menu_item": {"type": "string", "description": "One of its menu_items; optional when it has only one"}},
+          "required": ["plugin"], "additionalProperties": False}}, open_plugin_window),
+    ({"name": "auto_slicing",
+      "description": "Read or switch Cura's automatic slicing (re-slice after every change; the Pause Backend "
+                     "plugin's button is the same switch). Turning it off helps with big models while many changes "
+                     "are made; slice_and_report and send_to_printer still slice when called.",
+      "inputSchema": {"type": "object", "properties": {"enabled": {"type": "boolean", "description": "Omit to read"}},
+                      "additionalProperties": False}}, auto_slicing),
+    ({"name": "add_tabs",
+      "description": "Add anti-warping tabs (mouse ears): thin discs at the sharp corners of a model's outer "
+                     "(convex) footprint on the plate, where corners lift; for inner corners or the ends of an L's "
+                     "arms give positions_mm. Attached to the model (they move and go with it), printed with "
+                     "its first layers, trimmed off afterwards. A built-in alternative to a brim around the whole part "
+                     "and to the Tab+ AntiWarping plugin. Undo with Ctrl+Z or remove_objects.",
+      "inputSchema": {"type": "object", "properties": {
+          "name": {"type": "string", "description": "The model's name from get_scene"},
+          "which": {"type": "integer", "description": "When several objects share the name"},
+          "diameter_mm": {"type": "number", "description": "Default 10 (3-40); bigger holds better"},
+          "height_mm": {"type": "number", "description": "Default two layers (first layer + one)"},
+          "max_corner_deg": {"type": "number", "description": "Corners sharper than this get a tab (default 130)"},
+          "positions_mm": {"type": "array", "description": "Tab centres instead of automatic corners (printer "
+                                                           "frame, plate centre = 0)",
+                           "items": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}},
+                                     "required": ["x", "y"]}}},
+          "required": ["name"], "additionalProperties": False}}, add_tabs),
 ]
 
 TOOL_DEFS = [t for t, _ in TOOLS]

@@ -45,6 +45,7 @@ def run(report: Callable[[str], None], claude_exe: Optional[str] = None, mcp_url
 
     before_objects = sorted(n["name"] for n in t.get_scene({})["objects"])
     before_changes = json.dumps(t.list_changes({})["unsaved_overrides"], sort_keys=True, default=str)
+    before_scripts = json.dumps(t.get_post_processing({})["active"], sort_keys=True, default=str)
     try:
         step("Printer and profile", lambda: t.get_printer({})["active_printer"])
         step("Plate", lambda: f"{t.get_scene({})['object_count']} object(s)")
@@ -81,10 +82,13 @@ def run(report: Callable[[str], None], claude_exe: Optional[str] = None, mcp_url
                                                    f"thinnest wall {r['check']['wall thickness'].get('min_mm')} mm")(
                 t.check_model({"name": part})))
             step("Automatic orientation", lambda: _auto_orient(part))
+            step("Anti-warping tabs", lambda: _tabs(part))
             step("Undo this reply (snapshot and restore)", lambda: _snapshot_round_trip(part))
         step("Change a setting and undo", _change_and_undo)
-        step("Slice", lambda: (lambda r: f"{r['print_time']}, {r['material_weight_g']} g")(t.slice_and_report({})),
-             warn_only=True)
+        step("Installed plugins", lambda: ", ".join(p["name"] for p in t.list_plugins({})["plugins"]) or "none")
+        step("Post Processing script: add, change, remove", _post_processing_round_trip)
+        step("Automatic slicing", lambda: "on" if t.auto_slicing({})["auto_slicing"] else "off")
+        step("Slice", _slice, warn_only=True)
         if claude_exe and mcp_url:
             step("Claude round trip (Haiku)", lambda: _claude_round_trip(claude_exe, mcp_url, mcp_token, workdir),
                  warn_only=True)
@@ -92,9 +96,10 @@ def run(report: Callable[[str], None], claude_exe: Optional[str] = None, mcp_url
         _clean_up(lines, report)
     after_objects = sorted(n["name"] for n in t.get_scene({})["objects"])
     after_changes = json.dumps(t.list_changes({})["unsaved_overrides"], sort_keys=True, default=str)
-    ok = after_objects == before_objects and after_changes == before_changes
-    lines.append(("✓ " if ok else "✗ ") + ("Plate and settings are as they were"
-                                          if ok else "Plate or settings differ from before the test: check them"))
+    after_scripts = json.dumps(t.get_post_processing({})["active"], sort_keys=True, default=str)
+    ok = after_objects == before_objects and after_changes == before_changes and after_scripts == before_scripts
+    lines.append(("✓ " if ok else "✗ ") + ("Plate, settings and scripts are as they were" if ok else
+                                          "Plate, settings or post-processing scripts differ from before the test: check them"))
     report(lines[-1])
     failed = sum(l.startswith("✗") for l in lines)
     warned = sum(l.startswith("!") for l in lines)
@@ -114,6 +119,43 @@ def _auto_orient(part: str) -> str:
     if after >= before:
         raise RuntimeError(f"support didn't go down ({before} → {after} cm³)")
     return f"turned to '{applied['turned to']}', support {before} → {after} cm³, {len(r.get('_images', []))} pictures"
+
+
+def _slice() -> str:
+    # The Post Processing step just before makes Cura re-slice by itself; this must wait for that slice's result.
+    r = t.slice_and_report({})
+    if not r["print_time_s"]:
+        raise RuntimeError("the slice reported 0 s: it returned before Cura finished slicing")
+    return f"{r['print_time']}, {r['material_weight_g']} g"
+
+
+def _tabs(part: str) -> str:
+    r = t.add_tabs({"name": part, "diameter_mm": 8})
+    if len(r["added"]) != 4:
+        raise RuntimeError(f"expected 4 tabs at the square footprint's corners, got {len(r['added'])}")
+    t.remove_objects({"names": r["added"]})
+    return f"{len(r['added'])} tabs, {r['height_mm']} mm high, added and removed"
+
+
+def _post_processing_round_trip() -> str:
+    before = len(t.get_post_processing({})["active"])
+    added = t.set_post_processing({"action": "add", "script": "PauseAtHeight",
+                                   "settings": {"pause_at": "layer_no", "pause_layer": 5}})
+    index = len(added["active"]) - 1
+    try:
+        changed = t.set_post_processing({"action": "change", "index": index, "settings": {"pause_layer": 7}})
+        value = changed["active"][index]["settings"].get("pause_layer")
+        if int(value) != 7:
+            raise RuntimeError(f"pause_layer is {value} after the change, not 7")
+        on_write = t.on_main(t._gcode_changes_on_write)
+        if not any("Pause" in line for line in on_write):
+            raise RuntimeError(f"the print card wouldn't list the script: {on_write}")
+    finally:
+        t.set_post_processing({"action": "remove", "index": index})
+    after = len(t.get_post_processing({})["active"])
+    if after != before:
+        raise RuntimeError(f"{after} active scripts after removing, was {before}")
+    return f"Pause at Height added (layer 5 → 7) and removed; {before} script(s) active before and after"
 
 
 def _snapshot_round_trip(part: str) -> str:

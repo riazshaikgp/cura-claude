@@ -29,7 +29,6 @@ with its result (✓ / ✗), and renders Markdown.
 Settings (panel → ⚙ Settings, stored in cura.cfg `[claude_assistant]`): default model folders, designs folder, web search
 (Claude Code's WebSearch/WebFetch, on by default),
 OpenSCAD location (found automatically when installed in Program Files).
-Planned: start/end G-code (with confirmation).
 Needs Claude Code signed in on the command line (`claude auth login`).
 
 A Model drop-down under the prompt picks the Claude model (Default, Opus, Sonnet, Haiku: Claude Code aliases for
@@ -71,3 +70,17 @@ trip, clean-up, and a check that the plate and settings match what they were. Lo
 OpenSCAD can be installed from Settings too ("Install OpenSCAD 2021.01", shown when it isn't found): the portable zip
 from files.openscad.org, checked against its published SHA-256 (fixed in `settings.OPENSCAD_PORTABLE`), unpacked into
 `%LOCALAPPDATA%\ClaudeAssistant\openscad` (no installer, no administrator rights) and set as the OpenSCAD location.
+
+Other plugins: `get_post_processing` / `set_post_processing` drive Cura's bundled Post Processing scripts (Pause at
+Height, Filament Change, Change/Tweak at Z, Time Lapse, ...) through the plugin's own object: scripts are stored in the
+printer's `post_processing_scripts` metadata exactly as the Modify G-Code window stores them, and "Undo this reply"
+puts them back. `send_to_printer` now emits Cura's `OutputDeviceManager.writeStarted` before writing the G-code, as a
+save or a print from Cura does, so Post Processing, Arc Welder and Klipper Settings apply their G-code changes (each
+marks the slice as done, so nothing is applied twice); the Start print card lists what was applied. That signal also
+reaches Cura's anonymous slice statistics, which send only when "Send (anonymous) print information" is on, as for
+any save. `list_plugins` lists the installed plugins with their menu items, the settings they add (read from their
+`*.def.json`, changed with `set_settings`) and whether they hook G-code writing; `open_plugin_window` opens a plugin's
+Extensions-menu item (e.g. HellaFusion); `auto_slicing` reads or switches `general/auto_slice` (what Pause Backend
+toggles). `add_tabs` adds anti-warping tabs: discs (default 10 mm, two layers) attached to a model at the sharp
+corners of its convex footprint, or at given positions; Cura's Remove Mesh Intersection keeps the overlap from
+printing twice.

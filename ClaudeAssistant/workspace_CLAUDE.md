@@ -16,3 +16,8 @@ them (what's printing, progress, temperatures); it can't start, pause or stop an
 Models: `find_models` without a folder searches the user's default model folders (set in the panel's ⚙ Settings;
 `C:\Users\riazs\OneDrive\3D Objects` to start with). Designs you build are saved in the designs folder
 (`…\3D Objects\Claude designs` by default) as `<name>.scad` + `<name>.stl`; `list_designs` / `read_design` find them.
+
+Cura plugins installed: Arc Welder and Klipper Settings (both add settings and change the G-code when it's
+written: `send_to_printer` applies them too), Pause Backend (the automatic-slicing switch: `auto_slicing`),
+HellaFusion (its own window: `open_plugin_window`), MoonrakerConnection. Post Processing scripts:
+`get_post_processing` / `set_post_processing`. `list_plugins` shows the current state.

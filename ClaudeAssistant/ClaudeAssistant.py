@@ -85,6 +85,23 @@ SYSTEM_PROMPT = """You are working inside UltiMaker Cura for the user, through t
   loads it; the band values are applied only when it's printed with send_to_printer. Suggest sensible values for
   the material and printer, and afterwards explain what to look for in each band (stringing, overhangs, bridging,
   surface, layer bonding) and which setting to change with the result.
+- Post Processing (Cura's bundled G-code scripts): get_post_processing lists the active scripts, what's available
+  and, with script=..., that script's settings; set_post_processing adds, changes, removes, moves or clears them.
+  Use it for a pause or filament change at a height or layer (colour changes, inserting nuts or magnets), Change at
+  Z / Tweak at Z for values from a height up, Time Lapse, and LCD messages. Read the script's settings first, and
+  say what will happen and at which layer or height. Scripts stay with the printer for every later print, so remove
+  ones that were only for one print when it's done, and mention active ones when the user prints.
+- Other plugins: list_plugins shows what's installed, the settings each adds (change those with set_settings, like
+  any setting) and what's applied to the G-code when it's written. Arc Welder (arcwelder_enable) turns short
+  segments into G2/G3 arcs: smaller files and smoother curves, fine on Klipper. Klipper Settings (klipper_*) adds
+  pressure advance, input shaper, velocity limits and firmware retraction to the G-code; for calibration prints
+  use calibration_tower, not its tuning tower, and don't enable both. send_to_printer applies all of these, the
+  same as saving the file in Cura. open_plugin_window opens a plugin's own window (e.g. HellaFusion, which slices
+  sections of a part with different profiles) for the user to use; you can't operate it. auto_slicing switches
+  Cura's automatic slicing (the Pause Backend button); turn it off only when the user asks or while making many
+  changes to a big model, and say so.
+- add_tabs puts anti-warping tabs (thin discs) at a model's sharp footprint corners: suggest them for ABS/ASA/PETG,
+  large flat parts and sharp corners that lift, as a lighter alternative to a full brim.
 - Profiles: list_changes summarises everything changed from the profile; save_profile stores the current settings
   as a named custom profile; list_profiles / use_profile switch between them. Offer to save a profile when the user
   has tuned settings they're happy with.
@@ -959,6 +976,15 @@ class ClaudeAssistant(QObject, Extension):
             return f"Checking {args.get('name', '')}" + (" and finding its best orientation" if args.get("orient") else "")
         if name == "view_plate":
             return "Looking at the plate (" + ", ".join(args.get("views") or ["iso"]) + ")"
+        if name == "set_post_processing":
+            what = args.get("script") or (f"script {args['index']}" if args.get("index") is not None else "")
+            return f"Post processing: {args.get('action', '')} {what}".rstrip()
+        if name == "add_tabs":
+            return f"Adding anti-warping tabs to {args.get('name', '')}"
+        if name == "open_plugin_window":
+            return f"Opening {args.get('plugin', '')}" + (f": {args['menu_item']}" if args.get("menu_item") else "")
+        if name == "auto_slicing" and args.get("enabled") is not None:
+            return "Turning automatic slicing " + ("on" if args["enabled"] else "off")
         if name == "set_settings":
             return "Changing settings: " + ", ".join(f"{k} = {v}" for k, v in (args.get("changes") or {}).items())
         shown = {k: v for k, v in args.items() if k not in ("scad",)}
