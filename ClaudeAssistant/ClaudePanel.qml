@@ -343,6 +343,22 @@ Rectangle
                 {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
+                    visible: manager.openscadInstallStatus.length > 0
+                    text: manager.openscadInstallStatus
+                    color: UM.Theme.getColor("text_inactive")
+                }
+                Cura.SecondaryButton
+                {
+                    visible: !manager.openscadInstalled || manager.openscadInstalling
+                    enabled: !manager.openscadInstalling
+                    text: manager.openscadInstalling ? "Installing…" : "Install OpenSCAD " + manager.openscadPortableVersion
+                    tooltip: "Downloads the portable OpenSCAD from openscad.org, checks its checksum and unpacks it into the plugin's own folder (no administrator rights needed)"
+                    onClicked: manager.installOpenscad()
+                }
+                UM.Label
+                {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
                     text: manager.bosl2Status
                     color: UM.Theme.getColor("text_inactive")
                 }

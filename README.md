@@ -67,3 +67,7 @@ Profiles: `list_changes`, `list_profiles`, `save_profile` (Cura's create-from-cu
 unsaved overrides stay). Chat: Effort drop-down (low…max) beside the model; multi-line prompt (Shift+Enter).
 Self-test (Settings): every tool once against a test part and blocker, change-and-undo, slice, optional Haiku round
 trip, clean-up, and a check that the plate and settings match what they were. Logged to cura.log too.
+
+OpenSCAD can be installed from Settings too ("Install OpenSCAD 2021.01", shown when it isn't found): the portable zip
+from files.openscad.org, checked against its published SHA-256 (fixed in `settings.OPENSCAD_PORTABLE`), unpacked into
+`%LOCALAPPDATA%\ClaudeAssistant\openscad` (no installer, no administrator rights) and set as the OpenSCAD location.

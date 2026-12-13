@@ -129,6 +129,9 @@ class ClaudeAssistant(QObject, Extension):
         self._conversation_cost = 0.0
         self._rebuilding = set()
         self._bosl2_progress = ""
+        self._openscad_progress = ""
+        self._openscadProgress.connect(self._setOpenscadProgress)
+        self._openscadInstalled.connect(self._onOpenscadInstalled)
         self._selftest_running = False
         self._selftest_lines = []
         self._selfTestLine.connect(self._onSelfTestLine)
@@ -466,6 +469,49 @@ class ClaudeAssistant(QObject, Extension):
                 self._selftest_lines = []
             self._selftest_lines.append(line)
         self.selfTestChanged.emit()
+
+    _openscadProgress = pyqtSignal(str)
+
+    @pyqtProperty(bool, notify=settingsChanged)
+    def openscadInstalled(self) -> bool:
+        return plugin_settings.openscad_path() is not None
+
+    @pyqtProperty(bool, notify=settingsChanged)
+    def openscadInstalling(self) -> bool:
+        return bool(self._openscad_progress) and not self._openscad_progress.startswith(("Couldn't", "Installed"))
+
+    @pyqtProperty(str, notify=settingsChanged)
+    def openscadInstallStatus(self) -> str:
+        return self._openscad_progress
+
+    @pyqtProperty(str, constant=True)
+    def openscadPortableVersion(self) -> str:
+        return plugin_settings.OPENSCAD_PORTABLE["version"]
+
+    @pyqtSlot()
+    def installOpenscad(self) -> None:
+        if self.openscadInstalling:
+            return
+
+        def work():
+            try:
+                exe = plugin_settings.install_openscad(lambda text: self._openscadProgress.emit(text))
+                self._openscadInstalled.emit(exe)
+            except Exception as e:
+                self._openscadProgress.emit(f"Couldn't install OpenSCAD: {e}")
+        threading.Thread(target=work, name="ClaudeAssistantOpenSCAD", daemon=True).start()
+
+    _openscadInstalled = pyqtSignal(str)
+
+    @pyqtSlot(str)
+    def _onOpenscadInstalled(self, exe: str) -> None:
+        plugin_settings.use_openscad(exe)
+        self._setOpenscadProgress(f"Installed OpenSCAD {plugin_settings.OPENSCAD_PORTABLE['version']}: {exe}")
+
+    @pyqtSlot(str)
+    def _setOpenscadProgress(self, text: str) -> None:
+        self._openscad_progress = text
+        self.settingsChanged.emit()
 
     @pyqtProperty(bool, notify=settingsChanged)
     def bosl2Installed(self) -> bool:

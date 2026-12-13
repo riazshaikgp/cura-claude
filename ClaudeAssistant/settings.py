@@ -43,8 +43,31 @@ def _default_model_folder() -> str:
     return home
 
 
+# The portable (zip) build of OpenSCAD's current stable release, with the SHA-256 published next to it on
+# files.openscad.org (fixed here, so a changed download is refused). Update all three together for a new release.
+OPENSCAD_PORTABLE = {
+    "version": "2021.01",
+    "url": "https://files.openscad.org/OpenSCAD-2021.01-x86-64.zip",
+    "sha256": "fb0caabf5bbc89f8f2f80c10b79ae64d697aaff6efd58b2756f5d6270edb7ba7",
+}
+
+
+def portable_openscad_folder() -> str:
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "ClaudeAssistant", "openscad")
+
+
+def _find_in(folder: str) -> str:
+    for root, _dirs, files in os.walk(folder):
+        if "openscad.exe" in [f.lower() for f in files]:
+            return os.path.join(root, "openscad.exe")
+    return ""
+
+
 def detect_openscad() -> str:
     candidates = [shutil.which("openscad") or ""]
+    if os.path.isdir(portable_openscad_folder()):
+        candidates.append(_find_in(portable_openscad_folder()))
     for base in (os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", "")):
         if base:
             candidates += [os.path.join(base, "OpenSCAD", "openscad.exe"),
@@ -212,6 +235,63 @@ def install_bosl2(progress) -> str:
         shutil.rmtree(dest)
     os.replace(staging, dest)
     return dest
+
+
+def install_openscad(progress) -> str:
+    """Download the portable OpenSCAD zip, check its SHA-256, unpack it into the plugin's own folder (no
+    installer, no administrator rights) and point the OpenSCAD setting at it. Returns openscad.exe's path."""
+    import hashlib
+    import tempfile
+    import urllib.request
+    import zipfile
+    spec = OPENSCAD_PORTABLE
+    progress(f"Downloading OpenSCAD {spec['version']} (about 21 MB)…")
+    digest = hashlib.sha256()
+    fd, tmp = tempfile.mkstemp(suffix=".zip", prefix="openscad-")
+    try:
+        with os.fdopen(fd, "wb") as out, urllib.request.urlopen(
+                urllib.request.Request(spec["url"], headers={"User-Agent": "Cura-ClaudeAssistant"}), timeout=60) as r:
+            total = int(r.headers.get("Content-Length") or 0)
+            done, last = 0, -1
+            while True:
+                chunk = r.read(1 << 16)
+                if not chunk:
+                    break
+                out.write(chunk)
+                digest.update(chunk)
+                done += len(chunk)
+                pct = done * 100 // total if total else -1
+                if pct >= 0 and pct // 10 != last:
+                    last = pct // 10
+                    progress(f"Downloading OpenSCAD {spec['version']}… {pct}%")
+        if digest.hexdigest() != spec["sha256"]:
+            raise RuntimeError("the download doesn't match OpenSCAD's published checksum; nothing was installed")
+        progress("Checksum OK, unpacking…")
+        dest = portable_openscad_folder()
+        staging = dest + ".installing"
+        shutil.rmtree(staging, ignore_errors=True)
+        with zipfile.ZipFile(tmp) as z:
+            for name in z.namelist():  # refuse paths that would land outside the folder
+                target = os.path.normpath(os.path.join(staging, name))
+                if not target.startswith(os.path.normpath(staging) + os.sep) and target != os.path.normpath(staging):
+                    raise RuntimeError(f"unexpected path in the zip: {name}")
+            z.extractall(staging)
+        if not _find_in(staging):
+            raise RuntimeError("openscad.exe isn't in the download")
+        shutil.rmtree(dest, ignore_errors=True)
+        os.replace(staging, dest)
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    return _find_in(dest)  # the caller saves it as the OpenSCAD setting (on Cura's main thread)
+
+
+def use_openscad(exe: str) -> None:
+    """Main thread: make exe the OpenSCAD the plugin uses."""
+    _prefs().setValue(OPENSCAD_PATH, exe)
+    _library_path_cache.clear()
 
 
 def openscad_path() -> Optional[str]:

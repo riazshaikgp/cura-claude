@@ -1,7 +1,7 @@
 {
     "name": "Claude Assistant",
     "author": "Riaz Shaik",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "description": "Prompt Claude Code from inside Cura. Claude works through a fixed set of Cura tools (read the plate and profile, slice), served on 127.0.0.1 only.",
     "api": 8,
     "supported_sdk_versions": ["8.11.0"],
