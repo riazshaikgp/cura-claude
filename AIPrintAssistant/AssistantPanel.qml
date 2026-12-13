@@ -3,7 +3,6 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
-import QtQuick.Dialogs
 
 import UM 1.5 as UM
 import Cura 1.0 as Cura
@@ -139,10 +138,17 @@ Rectangle
         }
 
 
+        // The chat and the settings share the space below the header: one StackLayout shows one of them (two
+        // fillHeight items switched with `visible` made Qt 6.6 report a layout polish loop).
+        StackLayout
+        {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            currentIndex: panel.showSettings ? 0 : 1
+
         // ---- settings ----------------------------------------------------------------------------------------
         ScrollView
         {
-            visible: panel.showSettings
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -233,7 +239,7 @@ Rectangle
                     Cura.SecondaryButton
                     {
                         text: "Browse…"
-                        onClicked: modelFolderDialog.open()
+                        onClicked: manager.browseModelFolder()
                     }
                 }
 
@@ -254,7 +260,7 @@ Rectangle
                         text: manager.designsFolder
                         onEditingFinished: manager.designsFolder = text
                     }
-                    Cura.SecondaryButton { text: "Browse…"; onClicked: designsFolderDialog.open() }
+                    Cura.SecondaryButton { text: "Browse…"; onClicked: manager.browseDesignsFolder() }
                 }
 
                 UM.Label { text: "Chat"; font: UM.Theme.getFont("default_bold") }
@@ -428,7 +434,7 @@ Rectangle
                         text: manager.openscadPath
                         onEditingFinished: manager.openscadPath = text
                     }
-                    Cura.SecondaryButton { text: "Browse…"; onClicked: openscadDialog.open() }
+                    Cura.SecondaryButton { text: "Browse…"; onClicked: manager.browseOpenscad() }
                     Cura.SecondaryButton { text: "Find"; onClicked: manager.detectOpenscad() }
                 }
                 UM.Label
@@ -472,38 +478,9 @@ Rectangle
             }
         }
 
-        FileDialog
-        {
-            id: attachDialog
-            title: "Attach pictures"
-            fileMode: FileDialog.OpenFiles
-            nameFilters: ["Pictures (*.png *.jpg *.jpeg *.webp *.gif *.bmp)"]
-            onAccepted: { for (var i = 0; i < selectedFiles.length; i++) manager.addAttachment(selectedFiles[i].toString()) }
-        }
-        FolderDialog
-        {
-            id: modelFolderDialog
-            title: "Add a model folder"
-            onAccepted: manager.addModelFolder(manager.urlToPath(selectedFolder.toString()))
-        }
-        FolderDialog
-        {
-            id: designsFolderDialog
-            title: "Designs folder"
-            onAccepted: manager.designsFolder = manager.urlToPath(selectedFolder.toString())
-        }
-        FileDialog
-        {
-            id: openscadDialog
-            title: "Find openscad.exe"
-            nameFilters: ["OpenSCAD (openscad.exe openscad.com)", "Programs (*.exe)"]
-            onAccepted: manager.openscadPath = manager.urlToPath(selectedFile.toString())
-        }
-
         // ---- chat ---------------------------------------------------------------------------------------------
         ColumnLayout
         {
-            visible: !panel.showSettings
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: UM.Theme.getSize("default_margin").height
@@ -1072,7 +1049,7 @@ Rectangle
                     text: "📎"
                     enabled: !manager.busy
                     tooltip: "Attach pictures (or drag them onto this panel)"
-                    onClicked: attachDialog.open()
+                    onClicked: manager.browsePictures()
                 }
                 Cura.PrimaryButton
                 {
@@ -1152,6 +1129,7 @@ Rectangle
                     text: manager.activeModel.length > 0 ? "Last reply: " + manager.activeModel : ""
                 }
             }
+        }
         }
     }
 

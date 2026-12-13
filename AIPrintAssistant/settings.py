@@ -20,6 +20,9 @@ def data_dir(*parts: str) -> str:
     """The plugin's own data folder (chat state, pictures, backups, portable OpenSCAD), or a path inside it:
     %LOCALAPPDATA%\\AIPrintAssistant on Windows, ~/Library/Application Support/AIPrintAssistant on macOS,
     $XDG_DATA_HOME (or ~/.local/share)/AIPrintAssistant elsewhere."""
+    override = os.environ.get("AI_PRINT_ASSISTANT_DATA_DIR")  # for tests: keep a test Cura away from real data
+    if override:
+        return os.path.join(override, *parts)
     home = os.path.expanduser("~")
     if IS_WINDOWS:
         base = os.environ.get("LOCALAPPDATA") or home

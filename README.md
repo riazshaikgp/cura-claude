@@ -1,6 +1,6 @@
 # AI Print Assistant for Cura
 
-An unofficial Cura 5.11 plugin that puts an AI chat panel inside Cura's main window. Anthropic's Claude answers,
+An unofficial Cura 5 plugin that puts an AI chat panel inside Cura's main window. Anthropic's Claude answers,
 through Claude Code (`claude -p`), with only this plugin's Cura tools: it can read and change the plate and settings, slice, design parts in OpenSCAD,
 drive Cura's other plugins, and print through Moonraker (Klipper) or OctoPrint. Claude Code's built-in tools (files, shell) are switched off;
 the Cura tools are served by an MCP server inside the plugin on 127.0.0.1 (random port, per-session bearer token).
@@ -21,7 +21,8 @@ when Claude searches it, and the download sites of the OpenSCAD and BOSL2 instal
 
 ## Requirements
 
-- UltiMaker Cura 5.11. Made and tested on Windows. On macOS and Linux everything except restarting Cura from the
+- UltiMaker Cura 5.0 to 5.14 (SDK 8.0 to 8.13). Every release from 5.0.0 to 5.14.1 was tested on Windows: the
+  self-test passes and the panel loads. On macOS and Linux everything except restarting Cura from the
   chat and the OpenSCAD installer should work, but it hasn't been tested there.
 - Claude Code on the command line, signed in (`claude auth login`). If it's missing or signed out, the panel shows
   the commands to fix it when it opens.
@@ -32,8 +33,9 @@ when Claude searches it, and the download sites of the OpenSCAD and BOSL2 instal
 ## Install
 
 - From the UltiMaker Marketplace in Cura, once it's published there.
-- With Cura closed: `powershell -ExecutionPolicy Bypass -File install.ps1` copies `AIPrintAssistant/` to
-  `%APPDATA%\cura\5.11\plugins\AIPrintAssistant\AIPrintAssistant`.
+- With Cura 5.11 closed: `powershell -ExecutionPolicy Bypass -File install.ps1` copies `AIPrintAssistant/` to
+  `%APPDATA%\cura\5.11\plugins\AIPrintAssistant\AIPrintAssistant` (for another Cura version, use its own
+  `cura\<version>` folder, or the .curapackage).
 - Or build `dist\AIPrintAssistant-<version>.curapackage` with `uv run --python 3.12 python build_package.py` and drag
   it onto Cura's window; Cura installs it (replacing an `install.ps1` copy) when it restarts.
 
@@ -179,6 +181,16 @@ PowerShell helper starts it again with the plate's files, and the conversation r
 - `uv run --python 3.12 --with pytest pytest tests/test_offline.py` runs the tests that need no Cura (G-code reading,
   printer states, Follow print matching, tab corners, the rename migration, spending, the first-run and
   compatibility checks, OctoPrint discovery, the build's personal-details check), with stand-ins for Cura's modules.
+- `tests\run_cura_versions.ps1` tests the plugin in many Cura versions in a row, without installing them: it unpacks
+  each Cura installer with 7-Zip, puts the plugin into that version's settings folder and starts it with
+  `AI_PRINT_ASSISTANT_AUTOTEST=<results file>`. The plugin then adds a test printer if there is none, runs the
+  self-test, opens its panel and pictures the chat and Settings views, writes the results (with Cura's version, SDK
+  and the panel's state) and closes Cura. The script also collects QML messages about the panel from the log.
+  `AI_PRINT_ASSISTANT_DATA_DIR` gives each test Cura its own data folder.
+- Tested this way, 1.3.0 passes in all 25 Cura 5 releases from 5.0.0 to 5.14.1 (Qt 6.2, 6.4, 6.6 and 6.10): 27 of
+  27 self-test steps (two warn only because a fresh Cura has no Moonraker or OctoPrint printer), panel loaded and
+  both views drawn. With Qt 6.6, one "layout polish loop" warning is logged when the test shows the panel and
+  pictures it in the same moment; it doesn't happen in normal use.
 - GitHub runs lint, the offline tests and the build on Windows and Linux, and the QML check on Linux, for every push
   and pull request (`.github/workflows/checks.yml`).
 - `compat.py` checks at start-up that the Cura internals the plugin relies on are there; a different Cura version

@@ -71,9 +71,39 @@ def wall_thickness(mesh: trimesh.Trimesh, samples: int = 300, seed: int = 1) -> 
             "_all": d}
 
 
+def broken_faces(faces: numpy.ndarray) -> numpy.ndarray:
+    """Indices of faces with an edge not shared by exactly two faces (holes, open or non-manifold edges).
+    Plain numpy: trimesh's own version needs networkx, which some Cura versions (5.1) don't include."""
+    faces = numpy.asarray(faces, dtype=numpy.int64)
+    if len(faces) == 0:
+        return numpy.zeros(0, dtype=numpy.int64)
+    edges = numpy.sort(faces[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
+    _unique, inverse, counts = numpy.unique(edges, axis=0, return_inverse=True, return_counts=True)
+    bad_edge = counts[inverse.reshape(-1)] != 2
+    return numpy.unique(numpy.nonzero(bad_edge.reshape(-1, 3).any(axis=1))[0])
+
+
+def body_count(vertex_count: int, faces: numpy.ndarray) -> int:
+    """Groups of connected vertices (separate parts), by union-find over the faces' edges; plain numpy."""
+    faces = numpy.asarray(faces, dtype=numpy.int64)
+    used = numpy.unique(faces) if len(faces) else numpy.zeros(0, dtype=numpy.int64)
+    parent = numpy.arange(vertex_count, dtype=numpy.int64)
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for a, b in numpy.unique(numpy.sort(faces[:, [0, 1, 1, 2]].reshape(-1, 2), axis=1), axis=0):
+        ra, rb = root(a), root(b)
+        if ra != rb:
+            parent[ra] = rb
+    return len({root(i) for i in used})
+
+
 def check(mesh: trimesh.Trimesh, nozzle_mm: float) -> Dict[str, Any]:
-    broken = trimesh.repair.broken_faces(mesh)
-    bodies = mesh.body_count if hasattr(mesh, "body_count") else len(mesh.split(only_watertight=False))
+    broken = broken_faces(mesh.faces)
+    bodies = body_count(len(mesh.vertices), mesh.faces)
     thick = wall_thickness(mesh)
     out = {
         "faces": int(len(mesh.faces)),

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.0
+
+- Works in every Cura 5 release, 5.0.0 to 5.14.1 (SDK 8.0 to 8.13). Each was tested: the self-test passes and the
+  assistant's panel loads and shows both its chat and Settings views.
+- Fixed: in Cura 5.0 to 5.3 (Qt 6.2) the panel didn't load, because Qt 6.2 has no FolderDialog. The folder, file and
+  picture pickers now use standard dialogs.
+- Fixed: the model check failed in Cura 5.1, which doesn't include the networkx library. Finding holes and separate
+  parts now uses the plugin's own code.
+- The chat and Settings views share the panel through a StackLayout.
+- For testing across Cura versions: AI_PRINT_ASSISTANT_AUTOTEST runs the self-test, pictures the panel, writes the
+  results and closes Cura; AI_PRINT_ASSISTANT_DATA_DIR gives a test Cura its own data folder.
+
 ## 1.2.1
 
 - Compatibility checks at start-up: the parts of Cura the plugin relies on (some of them Cura internals that can

@@ -7,7 +7,8 @@
    package id, with LICENSE and CHANGELOG.md inside).
 2. Optional: upload the zip to virustotal.com; UltiMaker's guidelines suggest a virus check.
 3. At https://contribute.ultimaker.com: New Plugin (or Edit release for an update), package id `AIPrintAssistant`,
-   upload the source zip, and fill in the listing below.
+   upload the source zip, and fill in the listing below. SDK versions: tick 8.0.0 to 8.13.0 (Cura 5.0 to 5.14),
+   matching `supported_sdk_versions` in plugin.json.
 4. After review, download the generated package from the portal and test it in Cura before publishing.
 
 ## Listing
@@ -41,8 +42,8 @@ Anything that starts a print, changes start/end G-code, installs a plugin or res
 the chat. "Undo this reply" puts the plate and settings back as they were before a prompt.
 
 **Requirements:** Claude Code installed and signed in with your own Anthropic account (claude.com/claude-code).
-OpenSCAD for designs (the Windows version can be installed from the plugin's settings). Made and tested on Windows
-with Cura 5.11.
+OpenSCAD for designs (the Windows version can be installed from the plugin's settings). Works in Cura 5.0 to 5.14;
+every release in that range was tested on Windows.
 
 **Your data:** your prompts, attached pictures, and what the tools return (Cura settings, plate pictures, printer
 status, design files) are sent to Anthropic through your Claude Code sign-in. The plugin sends nothing anywhere else.

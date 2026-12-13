@@ -1,7 +1,7 @@
 """Tests that run without Cura (on GitHub too): the parts of the plugin that are plain logic, with stand-ins for
 the Cura, Uranium and Qt modules they import.
 
-    uv run --python 3.12 --with pytest pytest tests/test_offline.py
+    uv run --python 3.12 --with pytest --with numpy --with trimesh --with scipy pytest tests/test_offline.py
 """
 import base64
 import importlib
@@ -178,6 +178,21 @@ def test_layer_for_z():
     assert follow.layer_for_z(heights, 109.4) == 547
     assert follow.layer_for_z(heights, 0.2) == 1
     assert follow.layer_for_z(heights, 500) == 855
+
+
+# ---- model check without networkx (Cura 5.1 doesn't include it) ----------------------------------------------------
+
+def test_broken_faces_and_bodies():
+    mesh_check = importlib.import_module("AIPrintAssistant.mesh_check")
+    trimesh = pytest.importorskip("trimesh")
+    box = trimesh.creation.box()
+    two = trimesh.util.concatenate([box, trimesh.creation.box().apply_translation([5, 0, 0])])
+    sphere = trimesh.creation.icosphere(3)
+    holed = trimesh.Trimesh(sphere.vertices, sphere.faces[5:], process=True)
+    assert (len(mesh_check.broken_faces(box.faces)), mesh_check.body_count(len(box.vertices), box.faces)) == (0, 1)
+    assert mesh_check.body_count(len(two.vertices), two.faces) == 2
+    assert len(mesh_check.broken_faces(holed.faces)) == 8
+    assert mesh_check.check(box, 0.4)["problems"] == ["none found"]
 
 
 # ---- anti-warping tabs --------------------------------------------------------------------------------------------

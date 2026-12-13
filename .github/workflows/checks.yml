@@ -18,7 +18,7 @@ jobs:
       - name: Lint (pyflakes)
         run: uvx pyflakes AIPrintAssistant build_package.py tests
       - name: Offline tests (no Cura needed)
-        run: uv run --no-project --python 3.12 --with pytest pytest tests/test_offline.py -q
+        run: uv run --no-project --python 3.12 --with pytest --with numpy --with trimesh --with scipy pytest tests/test_offline.py -q
       - name: Build, checking the plugin for IP addresses and user-folder paths
         run: uv run --no-project --python 3.12 python build_package.py
       - name: Keep the built packages

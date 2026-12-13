@@ -28,6 +28,7 @@ from . import settings as plugin_settings
 from .mcp_server import McpServer
 
 PLUGIN_ID = "AIPrintAssistant"
+AUTOTEST_ENV = "AI_PRINT_ASSISTANT_AUTOTEST"
 
 SYSTEM_PROMPT = """You are working inside UltiMaker Cura for the user, through the `cura` tools only.
 - Read the printer and plate with get_printer / get_scene before answering questions about them.
@@ -218,6 +219,8 @@ class AIPrintAssistant(QObject, Extension):
         self._ensurePanel()
         self._restore_state()
         self.checkSetup()
+        if os.environ.get(AUTOTEST_ENV):
+            self._autotest_start()
 
     # ---- state across Cura restarts -----------------------------------------------------------------------------
     @staticmethod
@@ -528,11 +531,81 @@ class AIPrintAssistant(QObject, Extension):
         if not line:  # end of run
             self._selftest_running = False
             Logger.log("i", "AI Print Assistant self-test: " + " | ".join(self._selftest_lines))
+            if os.environ.get(AUTOTEST_ENV):
+                self._autotest_finish()
         else:
             if self._selftest_lines == ["Running…"]:
                 self._selftest_lines = []
             self._selftest_lines.append(line)
         self.selfTestChanged.emit()
+
+    # ---- automatic self-test, for testing the plugin across Cura versions ---------------------------------------------
+    # Only when Cura is started with AI_PRINT_ASSISTANT_AUTOTEST=<results file>: add a test printer if there is none,
+    # run the self-test once Cura has settled, write the results to that file and close Cura.
+    # AI_PRINT_ASSISTANT_AUTOTEST_CLAUDE=0 leaves out the Claude round trip.
+    def _autotest_start(self) -> None:
+        from PyQt6.QtCore import QTimer
+        Logger.log("i", "AI Print Assistant: automatic self-test requested")
+        QTimer.singleShot(15000, self._autotest_prepare)
+
+    def _autotest_prepare(self) -> None:
+        from PyQt6.QtCore import QTimer
+        app = CuraApplication.getInstance()
+        if app.getGlobalContainerStack() is None:
+            try:
+                app.getMachineManager().addMachine("creality_ender3")
+                Logger.log("i", "AI Print Assistant: added a Creality Ender-3 for the automatic self-test")
+            except Exception as e:
+                Logger.logException("e", f"AI Print Assistant: couldn't add a test printer: {e}")
+        QTimer.singleShot(8000, lambda: self.runSelfTest(os.environ.get(AUTOTEST_ENV + "_CLAUDE", "1") != "0"))
+
+    def _autotest_finish(self) -> None:
+        """After the self-test: open the dock, picture its chat and Settings views, then write the results."""
+        from PyQt6.QtCore import QTimer
+        self.panelVisible = True
+        QTimer.singleShot(3000, lambda: self._autotest_picture("chat", lambda: (
+            self._panel.setProperty("showSettings", True) if self._panel is not None else None,
+            QTimer.singleShot(2000, lambda: self._autotest_picture("settings", self._autotest_write)))))
+
+    def _autotest_picture(self, view: str, then) -> None:
+        base = os.path.splitext(os.environ[AUTOTEST_ENV])[0]
+        self._autotest_dock = getattr(self, "_autotest_dock", {})
+        try:
+            image = CuraApplication.getInstance().getMainWindow().grabWindow()
+            path = f"{base}-{view}.png"
+            image.save(path, "PNG")
+            self._autotest_dock[view + "_picture"] = os.path.basename(path)
+        except Exception as e:
+            self._autotest_dock[view + "_picture"] = f"failed: {e}"
+        then()
+
+    def _autotest_write(self) -> None:
+        from PyQt6.QtCore import QTimer
+        app = CuraApplication.getInstance()
+        panel = self._panel
+        dock = dict(getattr(self, "_autotest_dock", {}))
+        dock.update({
+            "panel_created": panel is not None,
+            "panel_visible": bool(panel.property("visible")) if panel is not None else False,
+            "panel_size": [int(panel.property("width") or 0), int(panel.property("height") or 0)] if panel is not None else None,
+            "button_created": self._button is not None,
+        })
+        result = {"cura": app.getVersion(), "sdk": str(app.getAPIVersion()), "plugin": self._plugin_version(),
+                  "compat": dict(compat.problems), "dock": dock, "lines": list(self._selftest_lines)}
+        try:
+            with open(os.environ[AUTOTEST_ENV], "w", encoding="utf-8") as f:
+                json.dump(result, f, ensure_ascii=False, indent=1)
+        except OSError as e:
+            Logger.log("e", f"AI Print Assistant: couldn't write the self-test results: {e}")
+        QTimer.singleShot(2000, app.closeApplication)
+
+    def _plugin_version(self) -> str:
+        try:
+            path = os.path.join(PluginRegistry.getInstance().getPluginPath(PLUGIN_ID), "plugin.json")
+            with open(path, encoding="utf-8") as f:
+                return json.load(f).get("version", "")
+        except (OSError, ValueError):
+            return ""
 
     # ---- first-run check: is Claude Code installed and signed in? -------------------------------------------------
     setupChanged = pyqtSignal()
@@ -755,6 +828,42 @@ class AIPrintAssistant(QObject, Extension):
         found = plugin_settings.detect_openscad()
         if found:
             self.openscadPath = found
+
+    # ---- file and folder pickers ----------------------------------------------------------------------------------
+    # Standard dialogs opened from Python: QtQuick.Dialogs differs between the Qt versions Cura 5 ships (Cura 5.0's
+    # Qt 6.2 has no FolderDialog), and one missing QML type stops the whole panel loading.
+    def _dialog_parent(self):
+        return None
+
+    @pyqtSlot()
+    def browseModelFolder(self) -> None:
+        from PyQt6.QtWidgets import QFileDialog
+        path = QFileDialog.getExistingDirectory(self._dialog_parent(), "Add a model folder")
+        if path:
+            self.addModelFolder(path)
+
+    @pyqtSlot()
+    def browseDesignsFolder(self) -> None:
+        from PyQt6.QtWidgets import QFileDialog
+        path = QFileDialog.getExistingDirectory(self._dialog_parent(), "Designs folder", self.designsFolder)
+        if path:
+            self.designsFolder = path
+
+    @pyqtSlot()
+    def browseOpenscad(self) -> None:
+        from PyQt6.QtWidgets import QFileDialog
+        wanted = "OpenSCAD (openscad.exe openscad.com);;Programs (*.exe)" if plugin_settings.IS_WINDOWS else "All files (*)"
+        path, _filter = QFileDialog.getOpenFileName(self._dialog_parent(), "Find the OpenSCAD program", "", wanted)
+        if path:
+            self.openscadPath = path
+
+    @pyqtSlot()
+    def browsePictures(self) -> None:
+        from PyQt6.QtWidgets import QFileDialog
+        paths, _filter = QFileDialog.getOpenFileNames(self._dialog_parent(), "Attach pictures", "",
+                                                      "Pictures (*.png *.jpg *.jpeg *.webp *.gif *.bmp)")
+        for path in paths:
+            self.addAttachment(path)
 
     @pyqtSlot(str, result=str)
     def urlToPath(self, url: str) -> str:
