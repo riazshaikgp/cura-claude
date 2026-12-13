@@ -2077,13 +2077,27 @@ def get_post_processing(args: Dict[str, Any]) -> Dict[str, Any]:
         pp = _post_processing()
         out = {"printer": _stacks()[0].getName(),
                "active": [_script_entry(s, i) for i, s in enumerate(pp._script_list)],
-               "available": [{"script": k, "name": pp._script_labels.get(k, k)} for k in sorted(pp._loaded_scripts)]}
+               "available": [dict({"script": k, "name": pp._script_labels.get(k, k)},
+                                  **({"deprecated": d} if (d := _script_deprecated(pp._loaded_scripts[k])) else {}))
+                             for k in sorted(pp._loaded_scripts)]}
         if want:
             key = _script_key(pp, want)
             out["script_settings"] = {"script": key, "name": pp._script_labels.get(key, key),
                                       "settings": _script_definitions(pp._loaded_scripts[key])}
         return out
     return on_main(work)
+
+
+def _script_deprecated(script_cls) -> str:
+    """The replacement note of a script Cura keeps only as a stub (a single 'Deprecated/Obsolete' setting), or ''."""
+    try:
+        settings = script_cls().getSettingData().get("settings", {})
+    except Exception:
+        return ""
+    for d in settings.values():
+        if "deprecated" in str(d.get("label", "")).lower() or "obsolete" in str(d.get("label", "")).lower():
+            return str(d.get("description") or "no longer works")
+    return ""
 
 
 def _script_key(pp, want: str) -> str:
@@ -2133,6 +2147,9 @@ def set_post_processing(args: Dict[str, Any]) -> Dict[str, Any]:
         did = ""
         if action == "add":
             key = _script_key(pp, str(args.get("script") or ""))
+            note = _script_deprecated(pp._loaded_scripts[key])
+            if note:
+                raise ValueError(f"{pp._script_labels.get(key, key)} is deprecated in this Cura and does nothing: {note}")
             pp.addScriptToList(key)
             try:
                 changed = _set_script_values(scripts[-1], args.get("settings") or {})
