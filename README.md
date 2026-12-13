@@ -13,11 +13,18 @@ return (Cura settings, plate pictures, printer status, design files) go to Anthr
 plugin itself sends nothing anywhere else. It contacts only your own printers (Moonraker or OctoPrint), the UltiMaker Marketplace
 when Claude searches it, and the download sites of the OpenSCAD and BOSL2 installers when you press their buttons.
 
+![Designing a wall hook from a description, then checking it](marketplace/demo.gif)
+
+| Design with sliders | Model check and orientation | Follow print |
+|---|---|---|
+| ![Design card with sliders](marketplace/screenshot-design.png) | ![Model check reply](marketplace/screenshot-check.png) | ![Follow print in Preview](marketplace/screenshot-follow.png) |
+
 ## Requirements
 
 - UltiMaker Cura 5.11. Made and tested on Windows. On macOS and Linux everything except restarting Cura from the
   chat and the OpenSCAD installer should work, but it hasn't been tested there.
-- Claude Code on the command line, signed in (`claude auth login`).
+- Claude Code on the command line, signed in (`claude auth login`). If it's missing or signed out, the panel shows
+  the commands to fix it when it opens.
 - Optional: OpenSCAD 2021.01 for designs (Settings can install it), BOSL2 (Settings can install it), and for
   printing and Follow print, printers connected in Cura through the MoonrakerConnection plugin (Klipper) or the
   OctoPrint Connection plugin. The plugin uses their existing setup; there's nothing to set up again.
@@ -68,6 +75,11 @@ Stored in cura.cfg under `[ai_print_assistant]`:
 - **Notes for Claude:** anything Claude should know about your setup (printers, nozzles, materials, habits). Kept
   in your Cura preferences and added to Claude's instructions from the next prompt.
 - Model folders searched by `find_models`, and the designs folder for OpenSCAD designs.
+- **Claude Code:** whether it's installed and signed in (and with which plan), with Check again.
+- **Spending:** limits per conversation and per day, in US dollars (estimated cost; on a Claude subscription, usage
+  rather than charges). A prompt isn't sent once a limit is reached, and each reply runs with Claude Code's
+  `--max-budget-usd` set to what's left, so Claude Code stops a reply that goes over (after its current step, so it
+  can end a little above). Today's and the conversation's cost are shown; the conversation's is kept across restarts.
 - Web search (Claude Code's WebSearch / WebFetch, on by default), thinking shown or hidden, and whether the chat and
   plate come back after a restart.
 - **OpenSCAD:** found automatically (PATH, Program Files, /Applications, /usr/bin…), or set by hand. On Windows,
@@ -140,7 +152,7 @@ PowerShell helper starts it again with the plate's files, and the conversation r
 
 - `AIPrintAssistant/`: the plugin. `cura_tools.py` holds the tools, `AIPrintAssistant.py` the panel's logic and
   Claude Code runs, `AssistantPanel.qml` the panel, `printers.py` the Moonraker and OctoPrint connections,
-  `follow.py` Follow print, `selftest.py` the self-test,
+  `follow.py` Follow print, `claude_check.py` the first-run check, `selftest.py` the self-test,
   `mesh_check.py` the model check, `mcp_server.py` the tool server, `settings.py` the settings and installers.
 - The plugin's data folder is `%LOCALAPPDATA%\AIPrintAssistant` on Windows, `~/Library/Application
   Support/AIPrintAssistant` on macOS and `~/.local/share/AIPrintAssistant` on Linux. It holds `state.json`, attached

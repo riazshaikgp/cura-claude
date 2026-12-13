@@ -20,6 +20,7 @@ from UM.Logger import Logger
 from UM.PluginRegistry import PluginRegistry
 from cura.CuraApplication import CuraApplication
 
+from . import claude_check
 from . import cura_tools
 from . import follow
 from . import settings as plugin_settings
@@ -158,6 +159,9 @@ class AIPrintAssistant(QObject, Extension):
         self._attachments = []  # image files to send with the next prompt
         self._notes = []  # things the user did outside the chat (e.g. design sliders), told to Claude next time
         self._conversation_cost = 0.0
+        self._setup = {"ok": None, "summary": "Checking Claude Code…", "problem": "", "command": ""}
+        self._setup_checking = False
+        self._setupResult.connect(self._onSetupResult)
         self._rebuilding = set()
         self._snapshots = {}
         self._snapshot_id = 0
@@ -211,6 +215,7 @@ class AIPrintAssistant(QObject, Extension):
             app.addAdditionalComponent("saveButton", self._button.findChild(QObject, "aiPrintAssistantButton"))
         self._ensurePanel()
         self._restore_state()
+        self.checkSetup()
 
     # ---- state across Cura restarts -----------------------------------------------------------------------------
     @staticmethod
@@ -220,7 +225,8 @@ class AIPrintAssistant(QObject, Extension):
     def _save_state(self, with_plate: bool = True) -> None:
         """Conversation (session id + rows) and, when asked, the plate. Called after each reply and at shutdown."""
         try:
-            state = {"version": 1, "saved": time.strftime("%Y-%m-%d %H:%M:%S"), "session_id": self._session_id}
+            state = {"version": 1, "saved": time.strftime("%Y-%m-%d %H:%M:%S"), "session_id": self._session_id,
+                     "conversation_cost": round(self._conversation_cost, 4)}
             with self._rows_lock:
                 state["messages"] = list(self._history[-400:])
             old = self._load_state()
@@ -265,6 +271,7 @@ class AIPrintAssistant(QObject, Extension):
                         pass
                 self._add(kind, m.get("text", ""), extra)
             self._session_id = state.get("session_id")
+            self._conversation_cost = float(state.get("conversation_cost") or 0) if self._session_id else 0.0
             if self._migrated:  # Claude Code keeps sessions per folder, and the workspace folder has moved
                 self._session_id = None
                 self._add("status", "This plugin is now called AI Print Assistant. Its settings and history were "
@@ -524,6 +531,100 @@ class AIPrintAssistant(QObject, Extension):
                 self._selftest_lines = []
             self._selftest_lines.append(line)
         self.selfTestChanged.emit()
+
+    # ---- first-run check: is Claude Code installed and signed in? -------------------------------------------------
+    setupChanged = pyqtSignal()
+    _setupResult = pyqtSignal(str)
+
+    @pyqtProperty(bool, notify=setupChanged)
+    def setupProblemShown(self) -> bool:
+        return self._setup.get("ok") is False
+
+    @pyqtProperty(str, notify=setupChanged)
+    def setupSummary(self) -> str:
+        return self._setup.get("summary", "")
+
+    @pyqtProperty(str, notify=setupChanged)
+    def setupProblem(self) -> str:
+        return self._setup.get("problem", "")
+
+    @pyqtProperty(str, notify=setupChanged)
+    def setupCommand(self) -> str:
+        return self._setup.get("command", "")
+
+    @pyqtProperty(bool, notify=setupChanged)
+    def setupChecking(self) -> bool:
+        return self._setup_checking
+
+    @pyqtSlot()
+    def checkSetup(self) -> None:
+        if self._setup_checking:
+            return
+        self._setup_checking = True
+        self.setupChanged.emit()
+
+        def work():
+            try:
+                result = claude_check.check(_find_claude())
+            except Exception as e:
+                result = {"ok": False, "summary": f"Couldn't check Claude Code: {e}", "problem": str(e), "command": ""}
+            self._setupResult.emit(json.dumps(result))
+        threading.Thread(target=work, name="AIPrintAssistantSetupCheck", daemon=True).start()
+
+    @pyqtSlot(str)
+    def _onSetupResult(self, payload: str) -> None:
+        self._setup = json.loads(payload)
+        self._setup_checking = False
+        Logger.log("i", "AI Print Assistant: " + self._setup.get("summary", ""))
+        self.setupChanged.emit()
+
+    @pyqtSlot(str)
+    def copyText(self, text: str) -> None:
+        from PyQt6.QtGui import QGuiApplication
+        QGuiApplication.clipboard().setText(text)
+
+    # ---- spending limits ------------------------------------------------------------------------------------------
+    @pyqtProperty(str, notify=settingsChanged)
+    def limitConversation(self) -> str:
+        v = plugin_settings.limit_conversation()
+        return f"{v:g}" if v else ""
+
+    @limitConversation.setter
+    def limitConversation(self, value: str) -> None:
+        CuraApplication.getInstance().getPreferences().setValue(plugin_settings.LIMIT_CONVERSATION, str(value or "0"))
+        self.settingsChanged.emit()
+
+    @pyqtProperty(str, notify=settingsChanged)
+    def limitDay(self) -> str:
+        v = plugin_settings.limit_day()
+        return f"{v:g}" if v else ""
+
+    @limitDay.setter
+    def limitDay(self, value: str) -> None:
+        CuraApplication.getInstance().getPreferences().setValue(plugin_settings.LIMIT_DAY, str(value or "0"))
+        self.settingsChanged.emit()
+
+    @pyqtProperty(str, notify=settingsChanged)
+    def spendingSummary(self) -> str:
+        return (f"Today ≈ ${plugin_settings.spent_today():.2f}; this conversation ≈ ${self._conversation_cost:.2f}. "
+                "On a Claude subscription these are estimates of usage, not charges.")
+
+    def _budget_left(self) -> Optional[float]:
+        """Dollars the next reply may use under the limits, or None when no limit is set."""
+        left = []
+        if plugin_settings.limit_conversation():
+            left.append(plugin_settings.limit_conversation() - self._conversation_cost)
+        if plugin_settings.limit_day():
+            left.append(plugin_settings.limit_day() - plugin_settings.spent_today())
+        return max(0.0, min(left)) if left else None
+
+    def _limit_message(self) -> str:
+        conv, day = plugin_settings.limit_conversation(), plugin_settings.limit_day()
+        if conv and self._conversation_cost >= conv - 0.005:
+            return (f"This conversation has used about ${self._conversation_cost:.2f}, its limit of ${conv:g}. "
+                    "Press New to start a fresh one, or raise the limit in Settings.")
+        return (f"Today's limit of ${day:g} is used up (about ${plugin_settings.spent_today():.2f}). "
+                "It resets tomorrow, or raise it in Settings.")
 
     # ---- follow print progress ------------------------------------------------------------------------------------
     followChanged = pyqtSignal()
@@ -891,6 +992,7 @@ class AIPrintAssistant(QObject, Extension):
             return
         self._session_id = None
         self._conversation_cost = 0.0
+        self.settingsChanged.emit()
         self._notes = []
         with self._rows_lock:
             self._rows = 0
@@ -906,22 +1008,28 @@ class AIPrintAssistant(QObject, Extension):
             self._proc.terminate()
             self._add("status", "Stopped")
 
-    @pyqtSlot(str)
-    def send(self, prompt: str) -> None:
+    @pyqtSlot(str, result=bool)
+    def send(self, prompt: str) -> bool:
+        """Starts a reply; False when the prompt wasn't sent (the panel then keeps the text)."""
         prompt = prompt.strip()
         if not prompt or self._busy:
-            return
+            return False
         claude = _find_claude()
-        if not claude:
-            self._add("error", "Claude Code (claude) was not found in PATH or ~/.local/bin. Install it and sign in "
-                               "with 'claude auth login', then try again.")
-            return
+        if not claude or self._setup.get("ok") is False:
+            self.checkSetup()
+            self._add("error", "Claude Code isn't ready yet: follow the steps at the top of the panel, then send "
+                               "again.")
+            return False
+        budget = self._budget_left()
+        if budget is not None and budget <= 0.005:
+            self._add("error", self._limit_message())
+            return False
         try:
             self._ensure_server()
             workdir = self._ensure_workdir()
         except Exception as e:
             self._add("error", f"Could not start: {e}")
-            return
+            return False
         try:
             self._snapshot_id += 1
             self._snapshots[self._snapshot_id] = cura_tools.take_snapshot()
@@ -965,7 +1073,10 @@ class AIPrintAssistant(QObject, Extension):
             cmd += ["--effort", plugin_settings.effort()]
         if self._session_id:
             cmd += ["--resume", self._session_id]
+        if budget is not None:
+            cmd += ["--max-budget-usd", f"{budget:.2f}"]  # Claude Code stops the reply there
         threading.Thread(target=self._run, args=(cmd, workdir, message), name="AIPrintAssistantRun", daemon=True).start()
+        return True
 
     # ---- Claude Code run (worker thread) ------------------------------------------------------------------------
     def _run(self, cmd, workdir, message: str) -> None:
@@ -1113,11 +1224,17 @@ class AIPrintAssistant(QObject, Extension):
             tokens_out = u.get("output_tokens") or 0
             cost = float(ev.get("total_cost_usd") or 0)
             self._conversation_cost += cost
+            plugin_settings.add_spent_today(cost)
+            self.settingsChanged.emit()  # today's total in Settings
             k = lambda n: f"{n / 1000:.1f}k" if n >= 1000 else str(n)
-            usage = f" · {k(tokens_in)} tokens in, {k(tokens_out)} out · ≈ ${cost:.3f}" + \
+            tokens = f" · {k(tokens_in)} tokens in, {k(tokens_out)} out" if tokens_in or tokens_out else ""
+            usage = f"{tokens} · ≈ ${cost:.3f}" + \
                 (f" (conversation ≈ ${self._conversation_cost:.2f})" if self._conversation_cost > cost else "")
-            self._add("status", (f"Done in {secs:.0f} s" if ev.get("subtype") == "success"
-                                 else f"Stopped: {ev.get('subtype')}") + (usage if u else ""),
+            subtype = str(ev.get("subtype") or "")
+            ended = (f"Done in {secs:.0f} s" if subtype == "success"
+                     else "Stopped: the spending limit was reached" if "budget" in subtype
+                     else f"Stopped: {subtype}")
+            self._add("status", ended + (usage if u or cost else ""),
                       f"snap:{self._run_snapshot}" if self._run_snapshot else "")
             self._run_ended_row = True
 

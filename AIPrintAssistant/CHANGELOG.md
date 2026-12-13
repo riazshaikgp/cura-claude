@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0
+
+- First-run check: when the panel opens, the plugin checks that Claude Code is installed and signed in. If it isn't,
+  a banner at the top of the chat gives the exact commands for this system, with Copy commands and Check again.
+  Settings shows the result, e.g. "Claude Code 2.1.300, signed in (Claude Pro)".
+- Spending limits (Settings): per conversation and per day, in US dollars. A prompt isn't sent once a limit is
+  reached, and Claude Code stops a reply that would go over it. Settings shows today's and the conversation's
+  estimated cost. The conversation's cost is kept across Cura restarts.
+
 ## 1.1.0
 
 - OctoPrint: printers connected through Cura's OctoPrint Connection plugin work like Klipper ones. You can check

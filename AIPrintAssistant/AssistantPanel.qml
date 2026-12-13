@@ -153,6 +153,20 @@ Rectangle
                 width: parent.width
                 spacing: UM.Theme.getSize("default_margin").height
 
+                UM.Label { text: "Claude Code"; font: UM.Theme.getFont("default_bold") }
+                RowLayout
+                {
+                    Layout.fillWidth: true
+                    UM.Label
+                    {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: manager.setupChecking ? "Checking…" : manager.setupSummary
+                        color: manager.setupProblemShown ? UM.Theme.getColor("error") : UM.Theme.getColor("text")
+                    }
+                    Cura.SecondaryButton { text: "Check again"; enabled: !manager.setupChecking; onClicked: manager.checkSetup() }
+                }
+
                 UM.Label { text: "Model folders"; font: UM.Theme.getFont("default_bold") }
                 UM.Label
                 {
@@ -309,6 +323,46 @@ Rectangle
                     }
                 }
 
+                UM.Label { text: "Spending"; font: UM.Theme.getFont("default_bold") }
+                UM.Label
+                {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: "Stop sending prompts once a conversation or the day reaches this estimated cost, in US dollars. Leave empty for no limit. Claude Code also stops a reply that goes over, after its current step, so a reply can end a little above the limit. A conversation's first reply costs the most."
+                    color: UM.Theme.getColor("text_inactive")
+                }
+                GridLayout
+                {
+                    columns: 2
+                    columnSpacing: UM.Theme.getSize("default_margin").width
+                    UM.Label { text: "Per conversation ($)" }
+                    Cura.TextField
+                    {
+                        Layout.preferredWidth: 90 * screenScaleFactor
+                        text: manager.limitConversation
+                        placeholderText: "no limit"
+                        validator: RegularExpressionValidator { regularExpression: /^\d{0,4}([.,]\d{0,2})?$/ }
+                        onEditingFinished: manager.limitConversation = text
+                    }
+                    UM.Label { text: "Per day ($)" }
+                    Cura.TextField
+                    {
+                        Layout.preferredWidth: 90 * screenScaleFactor
+                        text: manager.limitDay
+                        placeholderText: "no limit"
+                        validator: RegularExpressionValidator { regularExpression: /^\d{0,4}([.,]\d{0,2})?$/ }
+                        onEditingFinished: manager.limitDay = text
+                    }
+                }
+                UM.Label
+                {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: manager.spendingSummary
+                    color: UM.Theme.getColor("text_inactive")
+                    font: UM.Theme.getFont("small")
+                }
+
                 UM.Label { text: "Web"; font: UM.Theme.getFont("default_bold") }
                 UM.CheckBox
                 {
@@ -463,6 +517,65 @@ Rectangle
                     chatView.stickToEnd()
                 }
                 function onChatCleared() { chatModel.clear() }
+            }
+
+            // First-run check: what to do when Claude Code is missing or signed out
+            Rectangle
+            {
+                visible: manager.setupProblemShown
+                Layout.fillWidth: true
+                Layout.preferredHeight: setupColumn.implicitHeight + 2 * panel.margin
+                color: UM.Theme.getColor("detail_background")
+                border.color: UM.Theme.getColor("warning")
+                border.width: UM.Theme.getSize("default_lining").width
+                radius: UM.Theme.getSize("default_radius").width
+                ColumnLayout
+                {
+                    id: setupColumn
+                    anchors.fill: parent
+                    anchors.margins: panel.margin
+                    spacing: UM.Theme.getSize("narrow_margin").height
+                    UM.Label { text: "Set up Claude Code"; font: UM.Theme.getFont("default_bold") }
+                    UM.Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: manager.setupProblem }
+                    Rectangle
+                    {
+                        visible: manager.setupCommand.length > 0
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: commandText.implicitHeight + 2 * UM.Theme.getSize("narrow_margin").height
+                        color: UM.Theme.getColor("main_background")
+                        radius: UM.Theme.getSize("default_radius").width
+                        TextEdit
+                        {
+                            id: commandText
+                            anchors.fill: parent
+                            anchors.margins: UM.Theme.getSize("narrow_margin").width
+                            text: manager.setupCommand
+                            readOnly: true
+                            selectByMouse: true
+                            wrapMode: TextEdit.WrapAnywhere
+                            font.family: "Consolas"
+                            font.pixelSize: UM.Theme.getFont("default").pixelSize
+                            color: UM.Theme.getColor("text")
+                        }
+                    }
+                    RowLayout
+                    {
+                        spacing: UM.Theme.getSize("narrow_margin").width
+                        Cura.SecondaryButton
+                        {
+                            text: "Copy commands"
+                            visible: manager.setupCommand.length > 0
+                            onClicked: manager.copyText(manager.setupCommand)
+                        }
+                        Cura.SecondaryButton
+                        {
+                            text: manager.setupChecking ? "Checking…" : "Check again"
+                            enabled: !manager.setupChecking
+                            onClicked: manager.checkSetup()
+                        }
+                        Cura.TertiaryButton { text: "Setup guide"; onClicked: Qt.openUrlExternally("https://code.claude.com/docs/en/setup") }
+                    }
+                }
             }
 
             Rectangle
@@ -959,7 +1072,7 @@ Rectangle
                     id: sendButton
                     text: "Send"
                     enabled: !manager.busy && promptField.text.trim().length > 0
-                    onClicked: { manager.send(promptField.text); promptField.text = ""; promptField.forceActiveFocus() }
+                    onClicked: { if (manager.send(promptField.text)) promptField.text = ""; promptField.forceActiveFocus() }
                 }
                 Cura.SecondaryButton
                 {

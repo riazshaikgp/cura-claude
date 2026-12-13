@@ -41,6 +41,10 @@ RESUME = PREFIX + "resume_after_restart"  # set when the plugin restarts Cura, f
 RESTORE_CHAT = PREFIX + "restore_chat"
 RESTORE_PLATE = PREFIX + "restore_plate"
 USER_NOTES = PREFIX + "user_notes"
+LIMIT_CONVERSATION = PREFIX + "limit_conversation_usd"  # 0 = no limit
+LIMIT_DAY = PREFIX + "limit_day_usd"
+DAY_DATE = PREFIX + "spent_date"  # the day DAY_SPENT counts (YYYY-MM-DD)
+DAY_SPENT = PREFIX + "spent_today_usd"
 
 # Claude Code model aliases (each points at the newest model of that family); "" = Claude Code's default.
 MODEL_OPTIONS = [("", "Default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")]
@@ -110,6 +114,10 @@ def register() -> None:
     prefs.addPreference(RESTORE_CHAT, True)
     prefs.addPreference(RESTORE_PLATE, True)
     prefs.addPreference(USER_NOTES, "")
+    prefs.addPreference(LIMIT_CONVERSATION, "0")
+    prefs.addPreference(LIMIT_DAY, "0")
+    prefs.addPreference(DAY_DATE, "")
+    prefs.addPreference(DAY_SPENT, "0")
     if not str(prefs.getValue(MODEL_FOLDERS) or "").strip():
         prefs.setValue(MODEL_FOLDERS, _default_model_folder())
     if not str(prefs.getValue(DESIGNS_FOLDER) or "").strip():
@@ -203,6 +211,33 @@ def allow_web() -> bool:
 
 def show_thinking() -> bool:
     return _prefs().getValue(SHOW_THINKING) in (True, "True", "true")
+
+
+def _money(key: str) -> float:
+    try:
+        return max(0.0, float(str(_prefs().getValue(key) or "0").replace("$", "").replace(",", ".").strip() or 0))
+    except ValueError:
+        return 0.0
+
+
+def limit_conversation() -> float:
+    return _money(LIMIT_CONVERSATION)
+
+
+def limit_day() -> float:
+    return _money(LIMIT_DAY)
+
+
+def spent_today() -> float:
+    import time
+    return _money(DAY_SPENT) if _prefs().getValue(DAY_DATE) == time.strftime("%Y-%m-%d") else 0.0
+
+
+def add_spent_today(cost: float) -> None:
+    import time
+    total = spent_today() + max(0.0, cost)
+    _prefs().setValue(DAY_DATE, time.strftime("%Y-%m-%d"))
+    _prefs().setValue(DAY_SPENT, f"{total:.4f}")
 
 
 def user_notes() -> str:

@@ -15,6 +15,10 @@
 **Icon:** `marketplace/icon-512.png` (also 256 and 1024 px; `icon.svg` is the source). No Anthropic or UltiMaker
 logos or brand colours.
 
+**Screenshots:** `marketplace/screenshot-design.png`, `screenshot-check.png`, `screenshot-follow.png` (1600 /
+1200 px wide) and `marketplace/demo.gif` (a design request from typing to the finished part). They show only the
+chat and Cura's 3D view: no settings, file paths or account details.
+
 **Name:** AI Print Assistant
 
 **Short description:** An AI chat panel for Cura, powered by Claude: ask it to set up prints, change settings,
