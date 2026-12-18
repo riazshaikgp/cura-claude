@@ -9,7 +9,8 @@ Not made by or affiliated with Anthropic or UltiMaker. Licensed under the LGPLv3
 GPLv3 it builds on in `AIPrintAssistant/COPYING`).
 
 **Your data:** Claude runs through your own Claude Code sign-in. Your prompts, attached pictures, and what the tools
-return (Cura settings, plate pictures, printer status, design files) go to Anthropic as part of the conversation. The
+return (Cura settings, plate pictures, printer status and what Claude reads from your printers, such as their
+config files and console, design files) go to Anthropic as part of the conversation. The
 plugin itself sends nothing anywhere else. It contacts only your own printers (Moonraker or OctoPrint), the UltiMaker Marketplace
 when Claude searches it, and the download sites of the OpenSCAD and BOSL2 installers when you press their buttons.
 
@@ -71,8 +72,10 @@ to the left or right edge and can be resized.
   (Claude Desktop goes through `npx mcp-remote`, which needs Node.js) and New token. Every call from another app
   shows in the chat as "Outside app: …"; approval cards still wait for your click in Cura; Undo this reply doesn't
   cover them. The app gets the same guidance as the panel's Claude, including Notes for Claude, as MCP instructions.
-- **Approval cards:** anything that starts a print, pauses / resumes / cancels one, changes start/end G-code,
-  installs a plugin or restarts Cura waits for the user's click on a card in the chat.
+- **Approval cards:** anything that starts a print, pauses / resumes / cancels one, sends anything that acts to
+  Moonraker or OctoPrint (G-code, moves, temperatures, files, restarts, updates), uploads a file while a print is
+  running, changes start/end G-code, installs a plugin or restarts Cura waits for the user's click on a card in the
+  chat. Cards for printer actions say when a print is running on that printer.
 - **Across Cura restarts** the conversation and the plate (each object's file, position, orientation, scale) come
   back (`state.json` in the plugin's data folder, saved after every reply and when Cura closes). Both can be
   switched off in Settings. Objects made inside Cura and per-object settings aren't kept.
@@ -147,8 +150,8 @@ connecting, restarts, emergency stop, power devices, updates, plugin changes, re
 Send / Don't send card first, with a warning for the ones that lose a print or can't be undone. Before each card
 the printer's state is read again: during a print (or paused) the card says which print is running and asks to
 send it anyway, and if the state can't be read it says so. Uploading a file without starting it asks too while a
-print is running. Sign-in, users and
-API keys are refused, and key-like fields (API keys, passwords, tokens) are hidden in replies.
+print is running. Sign-in, users and API keys are refused, and key-like fields (API keys, passwords, tokens) are
+hidden in replies.
 
 **Other plugins:** `get_post_processing` / `set_post_processing` add, change, remove, reorder or clear Cura's
 Post Processing scripts (Pause at Height, Filament Change, Change / Tweak at Z, Time Lapse, Display Info on LCD, ...)
@@ -198,7 +201,9 @@ PowerShell helper starts it again with the plate's files, and the conversation r
   CLI with a fake tool.
 - `uv run --python 3.12 --with pytest pytest tests/test_offline.py` runs the tests that need no Cura (G-code reading,
   printer states, Follow print matching, tab corners, the rename migration, spending, the first-run and
-  compatibility checks, OctoPrint discovery, the build's personal-details check), with stand-ins for Cura's modules.
+  compatibility checks, OctoPrint discovery, the build's personal-details check, the MCP server and setup snippets,
+  and the `moonraker` / `octoprint` tools against stand-in Moonraker and OctoPrint servers: cards, running-print
+  warnings, refused sign-in paths, hidden keys), with stand-ins for Cura's modules.
 - `tests\run_cura_versions.ps1` tests the plugin in many Cura versions in a row, without installing them: it unpacks
   each Cura installer with 7-Zip, puts the plugin into that version's settings folder and starts it with
   `AI_PRINT_ASSISTANT_AUTOTEST=<results file>`. The plugin then adds a test printer if there is none, runs the

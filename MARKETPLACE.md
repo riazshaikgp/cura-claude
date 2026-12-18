@@ -25,28 +25,27 @@ chat and Cura's 3D view: no settings, file paths or account details.
 **Short description:** An AI chat panel for Cura, powered by Claude: ask it to set up prints, change settings,
 design parts and print.
 
-**Description:**
+**Description** (the portal allows 1000 characters; this is under that):
 
-A chat panel inside Cura where you can ask Claude (Anthropic's AI model, through Claude Code) to work in Cura for you:
+A chat panel inside Cura where you can ask Claude (Anthropic's AI, through Claude Code) to work in Cura for you:
 
-- open and arrange models, check them for mesh problems and thin walls, and turn them to the orientation that
-  needs the least support;
-- explain and change print settings, compare options by time, filament and cost, and save profiles;
+- open and arrange models, check them for mesh problems and thin walls, and turn them to need the least support;
+- explain and change settings, compare options by time, filament and cost, and save profiles;
 - design parts in OpenSCAD from a description, with sliders for the main sizes;
-- make calibration towers, add anti-warping tabs, support blockers and modifier regions;
+- make calibration towers, add anti-warping tabs, support blockers and modifiers;
 - add Post Processing scripts such as Pause at Height, and show any layer in Preview;
-- on printers connected through Cura's MoonrakerConnection (Klipper) or OctoPrint Connection plugins: upload and
-  start prints, pause, resume or cancel, and follow the printing layer in Preview.
+- on Klipper (Moonraker) or OctoPrint printers connected in Cura: start, pause or cancel prints, follow the printing
+  layer, and use the rest of their API.
 
-Anything that starts a print, changes start/end G-code, installs a plugin or restarts Cura waits for your click in
-the chat. "Undo this reply" puts the plate and settings back as they were before a prompt.
+Anything that prints, sends a command to a printer, changes start/end G-code or installs a plugin waits for your
+click in the chat. "Undo this reply" puts the plate and settings back as they were before a prompt.
 
 **Requirements:** Claude Code installed and signed in with your own Anthropic account (claude.com/claude-code).
 OpenSCAD for designs (the Windows version can be installed from the plugin's settings). Works in Cura 5.0 to 5.14;
 every release in that range was tested on Windows.
 
 **Your data:** your prompts, attached pictures, and what the tools return (Cura settings, plate pictures, printer
-status, design files) are sent to Anthropic through your Claude Code sign-in. The plugin sends nothing anywhere else.
+status and files, design files) are sent to Anthropic through your Claude Code sign-in. The plugin sends nothing anywhere else.
 
 Not made by or affiliated with Anthropic or UltiMaker.
 
@@ -58,6 +57,11 @@ Not made by or affiliated with Anthropic or UltiMaker.
   isn't the local machine. It contacts the user's own printers (Moonraker or OctoPrint), the UltiMaker Marketplace API when
   Claude searches it, and only on a button press in Settings, files.openscad.org (OpenSCAD portable zip, SHA-256
   fixed in `settings.py`) and GitHub (BOSL2 release).
+- **Printers:** the `moonraker` and `octoprint` tools call the user's own printer servers, at the addresses and with
+  the API keys from Cura's connection plugins. Reads need no click; anything that acts (any POST / PUT / PATCH /
+  DELETE, and Moonraker's G-code, print and restart paths) needs the user's click on a card, which first re-reads
+  the printer's state and says when a print is running. Sign-in, user and API-key endpoints are refused, and
+  key-like fields in replies are hidden before Claude sees them.
 - **Other packages:** `install_plugin` downloads a Marketplace package, checks its MD5 and installs it through Cura's
   own package manager, only after the user clicks Install on a card that shows the licence. The plugin never updates
   itself.
