@@ -59,7 +59,7 @@ foreach ($i in $installers) {
         if ($lines.Count -lt $logStart) { $logStart = 0 }  # Cura started a new log file
         $qml = @($lines | Select-Object -Skip $logStart | Where-Object { $_ -match 'Assistant(Panel|Button)\.qml' })
     }
-    $qml | Set-Content "$root\results\$v.qml.txt" -Encoding utf8
+    Set-Content "$root\results\$v.qml.txt" -Value $qml -Encoding utf8  # -Value: an empty run empties the file too
     if (Test-Path $out) {
         $r = Get-Content $out -Raw | ConvertFrom-Json
         $summary = $r.lines | Where-Object { $_ -like 'Self-test finished*' } | Select-Object -Last 1

@@ -210,8 +210,9 @@ PowerShell helper starts it again with the plate's files, and the conversation r
   self-test, opens its panel and pictures the chat and Settings views, writes the results (with Cura's version, SDK
   and the panel's state) and closes Cura. The script also collects QML messages about the panel from the log.
   `AI_PRINT_ASSISTANT_DATA_DIR` gives each test Cura its own data folder.
-- Tested this way, 1.3.0 passes in all 25 Cura 5 releases from 5.0.0 to 5.14.1 (Qt 6.2, 6.4, 6.6 and 6.10): 27 of
-  27 self-test steps (two warn only because a fresh Cura has no Moonraker or OctoPrint printer), panel loaded and
+- Tested this way, 1.5.0 passes in all 25 Cura 5 releases from 5.0.0 to 5.14.1 other than 5.11.0 (Qt 6.2, 6.4, 6.6
+  and 6.10; 5.11.0 shares its settings folder with the installed Cura, which is tested by hand): 27 of 27 self-test
+  steps (two warn only because a fresh Cura has no Moonraker or OctoPrint printer), panel loaded and
   both views drawn. With Qt 6.6, one "layout polish loop" warning is logged when the test shows the panel and
   pictures it in the same moment; it doesn't happen in normal use.
 - GitHub runs lint, the offline tests and the build on Windows and Linux, and the QML check on Linux, for every push
