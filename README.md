@@ -139,6 +139,16 @@ progress, layer on Klipper, time left, temperatures),
 Start print card and is refused while the printer is busy; `start=false` only uploads), `print_control` (pause,
 resume or cancel, each approved), `switch_printer`, `get_machine_gcode` and `change_machine_gcode` (start/end G-code;
 the user approves a diff and the old text is kept in the data folder's `gcode-backups`).
+`moonraker` (Klipper) and `octoprint` reach the rest of the printer server's API. Reading (GET) needs no click: on
+Klipper the printer's objects, config files, console, G-code files and metadata, print history, job queue, system and
+update status; on OctoPrint the connection, printer and job state, files, profiles, settings, logs, plugins and their
+APIs. Anything that does something (G-code and macros, moves, temperatures, starting, cancelling or deleting files,
+connecting, restarts, emergency stop, power devices, updates, plugin changes, reboot or shutdown) is shown on a
+Send / Don't send card first, with a warning for the ones that lose a print or can't be undone. Before each card
+the printer's state is read again: during a print (or paused) the card says which print is running and asks to
+send it anyway, and if the state can't be read it says so. Uploading a file without starting it asks too while a
+print is running. Sign-in, users and
+API keys are refused, and key-like fields (API keys, passwords, tokens) are hidden in replies.
 
 **Other plugins:** `get_post_processing` / `set_post_processing` add, change, remove, reorder or clear Cura's
 Post Processing scripts (Pause at Height, Filament Change, Change / Tweak at Z, Time Lapse, Display Info on LCD, ...)

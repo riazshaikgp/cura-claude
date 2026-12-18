@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.5.0
+
+- All of Moonraker and OctoPrint: new moonraker and octoprint tools call any endpoint of a connected printer's
+  server. Claude can read without asking: on Klipper the printer's objects (toolhead, heaters, bed mesh, input
+  shaper, config settings, ...), config files, console, G-code files, history, job queue, system and update status;
+  on OctoPrint the connection, printer and job state, files, profiles, settings, logs and plugins' APIs. Anything
+  that does something (G-code and macros, moves, temperatures, starting, cancelling or deleting files, connecting,
+  restarts, emergency stop, power devices, updates, plugin changes, reboot or shutdown) shows a Send / Don't send
+  card first, warning when it would lose a print or can't be undone. Each card reads the printer's state first:
+  during a print it names the running print and asks to send anyway; if the state can't be read, it says so.
+- Uploading to a printer without starting (send_to_printer start=false) asks first while a print is running. Sign-in, users and API keys are never available
+  to Claude, and key-like fields in replies are hidden.
+
 ## 1.4.0
 
 - Other AI apps (Settings, off by default): the same Cura tools as an MCP server for Claude Desktop, Cursor,

@@ -43,6 +43,27 @@ def _multipart(fields: Dict[str, str], file_field: str, file_name: str, data: by
     return b"".join(parts), f"multipart/form-data; boundary={boundary}"
 
 
+def query_path(path: str, params: Optional[Dict[str, Any]] = None) -> str:
+    """'/printer/objects/query' + {"extruder": "temperature,target", "webhooks": None} -> a path with its query
+    string. A value of None or "" gives a bare key (Moonraker's object queries); lists are joined with commas."""
+    path = "/" + str(path or "").strip().lstrip("/")
+    if not params:
+        return path
+    parts = []
+    for key, value in params.items():
+        if value is None or value == "":
+            parts.append(urllib.parse.quote(str(key), safe=""))
+            continue
+        if isinstance(value, bool):
+            value = "true" if value else "false"
+        elif isinstance(value, (list, tuple)):
+            value = ",".join(str(v) for v in value)
+        elif isinstance(value, (dict,)):
+            value = json.dumps(value)
+        parts.append(urllib.parse.quote(str(key), safe="") + "=" + urllib.parse.quote(str(value), safe=",/"))
+    return path + ("&" if "?" in path else "?") + "&".join(parts)
+
+
 class Printer:
     kind = ""
 
@@ -56,17 +77,47 @@ class Printer:
         return urllib.parse.urlparse(self.url).hostname or self.url
 
     def _request(self, path: str, body: Optional[bytes] = None, content_type: str = "application/json",
-                 timeout: float = TIMEOUT, raw: bool = False):
+                 timeout: float = TIMEOUT, raw: bool = False, method: str = ""):
         headers = dict(self.headers)
         if body is not None:
             headers["Content-Type"] = content_type
         req = urllib.request.Request(self.url + path, data=body, headers=headers,
-                                     method="POST" if body is not None else "GET")
+                                     method=method or ("POST" if body is not None else "GET"))
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = resp.read()
         if raw:
             return data
         return json.loads(data.decode("utf-8")) if data.strip() else {}
+
+    unwrap = ""  # the key a kind wraps its JSON replies in (Moonraker: "result")
+
+    def api(self, method: str, path: str, params: Optional[Dict[str, Any]] = None,
+            body: Optional[Any] = None, timeout: float = 60) -> Dict[str, Any]:
+        """Any HTTP endpoint of the printer's server: {"http_status", "result"}, {"http_status", "text"} or
+        {"http_status", "error"}. JSON replies are parsed (and unwrapped); anything else (a downloaded file, a log)
+        comes back as text."""
+        url_path = query_path(path, params)
+        data = json.dumps(body).encode("utf-8") if body is not None else (b"{}" if method != "GET" else None)
+        try:
+            raw = self._request(url_path, data, timeout=timeout, raw=True, method=method)
+            status = 200
+        except urllib.error.HTTPError as e:
+            raw, status = e.read() or b"", e.code
+        text = raw.decode("utf-8", "replace")
+        try:
+            parsed = json.loads(text) if text.strip() else {}
+        except ValueError:
+            return {"http_status": status, "text": text} if status < 400 else {"http_status": status, "error": text}
+        # An error is an HTTP error, or a reply that is only an error (OctoPrint's /api/job has an "error" field too).
+        if status >= 400 or (isinstance(parsed, dict) and parsed.get("error") and
+                             set(parsed) <= {"error", "code", "message"}):
+            err = parsed.get("error", parsed) if isinstance(parsed, dict) else parsed
+            if isinstance(err, dict):
+                err = err.get("message") or err
+            return {"http_status": status, "error": err}
+        if self.unwrap and isinstance(parsed, dict) and self.unwrap in parsed:
+            parsed = parsed[self.unwrap]
+        return {"http_status": status, "result": parsed}
 
     def ready_for_new_print(self, status: Dict[str, Any]) -> bool:
         return bool(status.get("reachable")) and status.get("ready", False) and status.get("state") not in BUSY
@@ -92,6 +143,7 @@ class Printer:
 
 class MoonrakerPrinter(Printer):
     kind = "moonraker"
+    unwrap = "result"
 
     def __init__(self, name: str, url: str, api_key: str = ""):
         super().__init__(name, url, {"X-Api-Key": api_key} if api_key else {})

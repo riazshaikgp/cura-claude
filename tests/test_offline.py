@@ -399,3 +399,154 @@ def test_mcp_setup_snippets():
     assert json.loads(s["cursor"])["mcpServers"]["cura"]["headers"] == {"Authorization": "Bearer TOKEN"}
     assert json.loads(s["vscode"])["servers"]["cura"]["type"] == "http"
 
+
+
+def _fake_moonraker():
+    """A tiny Moonraker stand-in on 127.0.0.1: answers like Moonraker and records each request."""
+    import http.server
+    import threading
+    seen = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _answer(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else b""
+            seen.append((self.command, self.path, body))
+            if self.path.startswith("/printer/objects/query"):
+                status, out = 200, {"result": {"status": {
+                    "webhooks": {"state": "ready"}, "print_stats": {"state": "standby", "filename": ""},
+                    "extruder": {"temperature": 21.0, "target": 0}, "heater_bed": {"temperature": 20.0, "target": 0},
+                    "display_status": {}, "virtual_sdcard": {}}}}
+            elif self.path.startswith("/server/files/config/printer.cfg"):
+                data = b"[printer]\nkinematics: cartesian\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            elif self.path.startswith("/api/settings"):
+                status, out = 200, {"api": {"key": "SECRET1", "allowCrossOrigin": False},
+                                    "plugins": {"x": {"access_token": "SECRET2", "url": "http://a"}},
+                                    "webcam": {"streamUrl": "/webcam/?action=stream"}}
+            elif self.path.startswith("/api/printer/command"):
+                seen.append(("ok", "", b""))
+                self.send_response(204)
+                self.end_headers()
+                return
+            elif self.path.startswith("/nope"):
+                status, out = 404, {"error": {"code": 404, "message": "Not Found"}}
+            else:
+                status, out = 200, {"result": "ok"}
+            data = json.dumps(out).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        do_GET = do_POST = do_DELETE = _answer
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, seen
+
+
+def test_query_path():
+    path = printers.query_path("printer/objects/query", {"webhooks": None, "extruder": "temperature,target",
+                                                               "toolhead": ["position", "homed_axes"]})
+    assert path == "/printer/objects/query?webhooks&extruder=temperature,target&toolhead=position,homed_axes"
+    assert printers.query_path("/printer/gcode/script", {"script": "G28 X\nM104 S0"}) == \
+        "/printer/gcode/script?script=G28%20X%0AM104%20S0"
+
+
+def test_moonraker_tool(monkeypatch):
+    server, seen = _fake_moonraker()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        printer = printers.MoonrakerPrinter("Max", url)
+        monkeypatch.setattr(cura_tools, "_pick_printer", lambda want: ("Max", printer))
+        cards = []
+        answer = {"value": False}
+        monkeypatch.setattr(cura_tools, "request_approval", lambda c: (cards.append(c), answer["value"])[1])
+
+        # reads: no card
+        out = cura_tools.moonraker({"path": "/printer/objects/query", "params": {"webhooks": None}})
+        assert out["result"]["status"]["webhooks"]["state"] == "ready" and not cards
+        out = cura_tools.moonraker({"path": "/server/files/config/printer.cfg"})
+        assert out["text"].startswith("[printer]") and not cards
+        out = cura_tools.moonraker({"path": "/nope"})
+        assert out["http_status"] == 404 and out["error"] == "Not Found"
+
+        # actions: a card first; declined sends nothing
+        n = len(seen)
+        out = cura_tools.moonraker({"method": "POST", "path": "/printer/gcode/script?script=G28"})
+        assert "didn't approve" in out["status"] and len(cards) == 1
+        assert "no print running" in " ".join(cards[0]["lines"]) and cards[0]["accept"] == "Send"
+        assert "G28" in " ".join(cards[0]["lines"])
+        assert not any(m == "POST" for m, _p, _b in seen[n:])
+        # a GET to an action path still asks
+        cura_tools.moonraker({"path": "/printer/emergency_stop"})
+        assert len(cards) == 2 and "Emergency stop" in " ".join(cards[1]["lines"])
+        # approved: sent
+        answer["value"] = True
+        out = cura_tools.moonraker({"method": "DELETE", "path": "/server/files/gcodes/old.gcode"})
+        assert out["result"] == "ok" and seen[-1][:2] == ("DELETE", "/server/files/gcodes/old.gcode")
+        assert "can't be undone" in " ".join(cards[-1]["lines"])
+
+        # sign-in and keys are refused, however written
+        for bad in ("/access/api_key", "/ACCESS/oneshot_token", "/%61ccess/api_key", "/printer/../access/api_key"):
+            with pytest.raises((PermissionError, ValueError)):
+                cura_tools.moonraker({"path": bad})
+        assert cura_tools.moonraker({"path": "/access/info"})["result"] == "ok"
+    finally:
+        server.shutdown()
+
+
+def test_octoprint_tool(monkeypatch):
+    server, seen = _fake_moonraker()
+    try:
+        printer = printers.OctoPrintPrinter("Prusa", f"http://127.0.0.1:{server.server_address[1]}", "KEY")
+        monkeypatch.setattr(printer, "status", lambda: {"state": "printing", "file": "part.gcode"})
+        monkeypatch.setattr(cura_tools, "_pick_printer", lambda want: ("Prusa", printer))
+        cards, answer = [], {"value": False}
+        monkeypatch.setattr(cura_tools, "request_approval", lambda c: (cards.append(c), answer["value"])[1])
+
+        out = cura_tools.octoprint({"path": "/api/settings"})
+        text = json.dumps(out["result"])
+        assert "SECRET" not in text and "/webcam/" in text and not cards
+
+        out = cura_tools.octoprint({"method": "POST", "path": "/api/printer/command",
+                                    "body": {"commands": ["G28", "M104 S200"]}})
+        assert "didn't approve" in out["status"]
+        lines = " ".join(cards[-1]["lines"])
+        assert "G28" in lines and "M104 S200" in lines and "spoil" in lines  # printing: warned
+        assert "A print is printing" in cards[-1]["title"] and cards[-1]["accept"] == "Send anyway"
+        assert "part.gcode" in lines
+        # any write during a print says so, not only G-code
+        cura_tools.octoprint({"method": "POST", "path": "/api/printer/bed", "body": {"command": "target", "target": 0}})
+        assert "A print is printing" in cards[-1]["title"] and "running print" in " ".join(cards[-1]["lines"])
+        # state unknown: said on the card
+        monkeypatch.setattr(printer, "status", lambda: {"reachable": False, "state": "offline", "error": "timed out"})
+        cura_tools.octoprint({"method": "POST", "path": "/api/printer/bed", "body": {"command": "target", "target": 0}})
+        assert "Couldn't check whether a print is running" in " ".join(cards[-1]["lines"])
+        monkeypatch.setattr(printer, "status", lambda: {"state": "printing", "file": "part.gcode"})
+        with pytest.raises(ValueError):
+            cura_tools.octoprint({"method": "POST", "path": "/api/printer/command", "body": {}})
+        cura_tools.octoprint({"method": "POST", "path": "/api/job", "body": {"command": "cancel"}})
+        assert "can't be resumed" in " ".join(cards[-1]["lines"])
+
+        answer["value"] = True
+        out = cura_tools.octoprint({"method": "POST", "path": "/api/printer/command", "body": {"command": "M115"}})
+        assert out["http_status"] == 200 and ("ok", "", b"") in seen
+
+        for bad in ("/api/login", "/api/access/users", "/plugin/appkeys/request", "/API/currentuser"):
+            with pytest.raises(PermissionError):
+                cura_tools.octoprint({"path": bad})
+        with pytest.raises(RuntimeError):  # the Moonraker tool won't drive an OctoPrint printer
+            cura_tools.moonraker({"path": "/server/info"})
+    finally:
+        server.shutdown()

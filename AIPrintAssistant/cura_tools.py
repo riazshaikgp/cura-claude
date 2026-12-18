@@ -1994,6 +1994,15 @@ def send_to_printer(args: Dict[str, Any]) -> Dict[str, Any]:
     if start and live["state"] in ("printing", "paused"):
         raise RuntimeError(f"{name} is {live['state']} ({live['file']}); not starting another print. "
                            "Use start=false to only upload it.")
+    if not start and live["state"] in printers.BUSY and request_approval:
+        # Only uploading doesn't touch the running print, but it is still a write to a busy printer: ask.
+        if not request_approval(card(
+                f"A print is {live['state']} on {_html(name)}. Upload this file anyway?",
+                [f"<b>{_html(live.get('file'))}</b> is {live['state']}"
+                 + (f", {live['progress_pct']}% done" if live.get("progress_pct") else "") + ".",
+                 f"Upload <b>{_html(file_name)}</b> without starting it. The running print isn't changed."],
+                accept="Upload anyway", decline="Don't upload", approved="Uploading.", declined="Not uploaded.")):
+            return {"printer": name, "status": "the user didn't approve uploading during a print; nothing was sent"}
     if start:
         temps = on_main(lambda: (_stacks()[1][0].getProperty("material_print_temperature", "value"),
                                  _stacks()[0].getProperty("material_bed_temperature", "value")))
@@ -2067,6 +2076,195 @@ def printer_status(args: Dict[str, Any]) -> Dict[str, Any]:
     if not chosen:
         raise ValueError(f"no printer matches '{want}'; connected: {', '.join(found)}")
     return {"printers": {name: p.status() for name, p in chosen.items()}}
+
+
+# ---- the printer servers' whole APIs: Moonraker and OctoPrint ------------------------------------------------------
+# Every endpoint of a printer's Moonraker or OctoPrint through one tool each. Reading (GET) needs no click; anything
+# that does something (any other method, or one of Moonraker's action paths, whatever the method) is shown on a card
+# first. Sign-in, users and API keys are never available, and key-like fields in replies are hidden.
+
+MOONRAKER_ACTIONS = (
+    ("/printer/emergency_stop", "Emergency stop: Klipper shuts down at once with heaters and motors off. A running "
+                                "print is lost, and Klipper needs a firmware restart afterwards."),
+    ("/printer/firmware_restart", "Restarts Klipper and the printer's controller board. A running print is lost."),
+    ("/printer/restart", "Restarts Klipper. A running print is lost."),
+    ("/printer/print/cancel", "Cancels the print. It can't be resumed."),
+    ("/printer/print/start", "Starts printing a file. Check that the bed is clear."),
+    ("/machine/reboot", "Reboots the computer that runs Klipper and Moonraker. A running print is lost."),
+    ("/machine/shutdown", "Shuts down the computer that runs Klipper and Moonraker. It has to be switched on again "
+                          "by hand."),
+    ("/machine/update/", "Updates or repairs software on the printer's computer. Klipper or Moonraker may restart."),
+    ("/machine/services/", "Starts, stops or restarts a service on the printer's computer."),
+    ("/machine/device_power/", "Switches a power device (the printer's power, lights, ...)."),
+    ("/machine/wled/", "Changes the printer's LED lights."),
+    ("/server/restart", "Restarts Moonraker."),
+)
+OCTOPRINT_ACTIONS = (
+    ("/api/system/commands/core/shutdown", "Shuts down the computer that runs OctoPrint. A print OctoPrint is "
+                                           "sending stops, and the computer has to be switched on again by hand."),
+    ("/api/system/commands/core/reboot", "Reboots the computer that runs OctoPrint. A print OctoPrint is sending "
+                                         "stops."),
+    ("/api/system/commands/core/restart", "Restarts OctoPrint. A print OctoPrint is sending stops."),
+    ("/api/system/commands/", "Runs one of OctoPrint's system commands."),
+    ("/api/connection", "Connects or disconnects the printer. Disconnecting during a print stops it."),
+    ("/api/printer/printhead", "Moves the print head. Check nothing is in the way."),
+    ("/api/printer/tool", "Heats, extrudes or retracts, or changes the tool."),
+    ("/api/printer/bed", "Heats the bed or switches it off."),
+    ("/api/printer/chamber", "Heats the chamber or switches it off."),
+    ("/api/printer/sd", "Works on the printer's SD card."),
+    ("/api/settings", "Changes OctoPrint's settings."),
+    ("/plugin/softwareupdate/", "Updates OctoPrint or its plugins. OctoPrint restarts, which stops a print it's "
+                                "sending."),
+    ("/api/plugin/softwareupdate", "Updates OctoPrint or its plugins. OctoPrint restarts, which stops a print it's "
+                                   "sending."),
+    ("/api/plugin/pluginmanager", "Installs, removes, enables or disables OctoPrint plugins."),
+    ("/plugin/pluginmanager/", "Installs, removes, enables or disables OctoPrint plugins."),
+)
+OCTOPRINT_JOB = {"start": "Starts the selected file. Check that the bed is clear.",
+                 "restart": "Starts the paused file again from the beginning. Check that the bed is clear.",
+                 "cancel": "Cancels the print. It can't be resumed.", "pause": ""}
+SERVERS = {
+    "moonraker": {"label": "Moonraker", "kind": "MoonrakerPrinter", "other": "OctoPrint",
+                  "allowed": ("/access/info",), "refused": ("/access",),
+                  "refused_note": "Moonraker's sign-in, users and API keys aren't available to Claude; the user can "
+                                  "manage them in Mainsail or Fluidd",
+                  "always_ask": ("/printer/emergency_stop", "/printer/firmware_restart", "/printer/restart",
+                                 "/printer/print/", "/printer/gcode/script", "/machine/reboot", "/machine/shutdown",
+                                 "/server/restart"),
+                  "actions": MOONRAKER_ACTIONS, "example": "/printer/objects/list"},
+    "octoprint": {"label": "OctoPrint", "kind": "OctoPrintPrinter", "other": "Moonraker",
+                  "allowed": (), "refused": ("/api/login", "/api/logout", "/api/access", "/api/users",
+                                             "/api/currentuser", "/api/settings/apikey", "/api/auth",
+                                             "/plugin/appkeys", "/api/plugin/appkeys", "/api/apps/auth"),
+                  "refused_note": "OctoPrint's sign-in, users and API keys aren't available to Claude; the user can "
+                                  "manage them in OctoPrint",
+                  "always_ask": (), "actions": OCTOPRINT_ACTIONS, "example": "/api/printer"},
+}
+SERVER_MAX_CHARS = 40000
+_SECRET_KEY = re.compile(r"(api_?key|apikey|password|passwd|passphrase|secret|token|private_?key|^key$)", re.I)
+
+
+def _hide_secrets(value: Any) -> Any:
+    """Replies with key-like fields hidden (OctoPrint's settings hold API keys, plugins keep tokens)."""
+    if isinstance(value, dict):
+        return {k: ("(hidden)" if _SECRET_KEY.search(str(k)) and v not in (None, "", [], {}) and
+                    not isinstance(v, (dict, list, bool)) else _hide_secrets(v)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_hide_secrets(v) for v in value]
+    return value
+
+
+def _commands_in(kind: str, plain: str, params: Dict[str, Any], body: Any) -> List[str]:
+    """The G-code lines a request sends, to show on its card."""
+    b = body if isinstance(body, dict) else {}
+    if kind == "moonraker" and plain == "/printer/gcode/script":
+        return str(params.get("script") or b.get("script") or "").splitlines()
+    if kind == "octoprint" and plain == "/api/printer/command":
+        lines = b.get("commands") or ([b["command"]] if b.get("command") else [])
+        if b.get("script"):
+            lines = [f"(OctoPrint G-code script '{b['script']}')"]
+        return [str(l) for l in lines]
+    return []
+
+
+def _server_warning(kind: str, plain: str, method: str, body: Any) -> str:
+    if kind == "octoprint" and plain == "/api/job" and isinstance(body, dict):
+        return OCTOPRINT_JOB.get(str(body.get("command")), "")
+    if kind == "octoprint" and plain.startswith("/api/files/") and isinstance(body, dict) and body.get("print"):
+        return "Starts printing this file. Check that the bed is clear."
+    for prefix, text in SERVERS[kind]["actions"]:
+        if plain.startswith(prefix) and text:
+            return text
+    if method == "DELETE":
+        return "Deletes it on the printer. This can't be undone."
+    return ""
+
+
+def _server_call(kind: str, args: Dict[str, Any]) -> Dict[str, Any]:
+    spec = SERVERS[kind]
+    method = str(args.get("method") or "GET").upper()
+    if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+        raise ValueError("method is GET, POST, PUT, PATCH or DELETE")
+    raw_path = str(args.get("path") or "").strip()
+    if not raw_path:
+        raise ValueError(f"give a path, e.g. {spec['example']}")
+    params = args.get("params") or None
+    body = args.get("body")
+    if params is not None and not isinstance(params, dict):
+        raise ValueError("params is an object of query arguments")
+    if "?" in raw_path:  # a query written into the path counts like params
+        raw_path, query = raw_path.split("?", 1)
+        params = dict(dict(urllib.parse.parse_qsl(query, keep_blank_values=True)), **(params or {}))
+    path = "/" + raw_path.lstrip("/").rstrip("/")
+    plain = urllib.parse.unquote(path).lower()
+    if ".." in plain.split("/") or "\\" in plain:
+        raise ValueError("the path can't contain .. or backslashes")
+    if plain not in spec["allowed"] and any(plain == r or plain.startswith(r + "/") for r in spec["refused"]):
+        raise PermissionError(spec["refused_note"])
+    name, printer = _pick_printer(str(args.get("printer", "")))
+    if type(printer).__name__ != spec["kind"]:
+        raise RuntimeError(f"{name} is connected through {spec['other']}, not {spec['label']}")
+    full = printers.query_path(path, params)
+    if method != "GET" or any(plain.startswith(p) for p in spec["always_ask"]):
+        live = printer.status()
+        lines = _commands_in(kind, plain, params or {}, body)
+        if (kind == "moonraker" and plain == "/printer/gcode/script" or
+                kind == "octoprint" and plain == "/api/printer/command") and not lines:
+            raise ValueError("give the G-code: " + ("params {\"script\": \"G28\"} (lines separated by \\n)"
+                                                    if kind == "moonraker" else
+                                                    "body {\"commands\": [\"G28\", \"M104 S0\"]}"))
+        # Every write is checked against the printer's state just before the card: during a print (or paused, or
+        # when the state can't be read) the card says so first and asks to send it anyway.
+        warning = _server_warning(kind, plain, method, body)
+        state = live.get("state")
+        busy = state in printers.BUSY
+        unknown = not live.get("reachable") or state in (None, "offline", "error")
+        if busy:
+            now = (f"<b>A print is {_html(state)} on {_html(name)}: {_html(live.get('file') or 'unknown file')}"
+                   + (f", {live['progress_pct']}% done" if live.get("progress_pct") else "") + ".</b>")
+            if lines:
+                warning = ("These commands run in between the print's own moves and can spoil it. " + warning).strip()
+            else:
+                warning = (warning + " It may affect the running print.").strip()
+        elif unknown:
+            now = ("<b>Couldn't check whether a print is running</b> (" +
+                   _html(live.get("error") or live.get("message") or state or "no answer") + ").")
+        else:
+            now = f"Printer now: {_html(state)}, no print running."
+        title = (f"A print is {_html(state)} on {_html(name)}. Send this to {spec['label']} anyway?" if busy else
+                 f"Send this to {spec['label']} on {_html(name)}?")
+        answer = request_approval(card(
+            title,
+            [now, _html(str(args.get("reason", ""))),
+             ("G-code: <tt>" + "<br>".join(_html(l) for l in lines) + "</tt>") if lines else
+             f"<tt>{_html(method)} {_html(full)}</tt>",
+             f"<b>{_html(warning)}</b>" if warning else ""],
+            detail=json.dumps(body, indent=2) if body is not None else "", detail_label="Request body",
+            accept="Send anyway" if busy else "Send", decline="Don't send",
+            approved="Sent.", declined="Not sent.")) if request_approval else None
+        if not answer:
+            return {"printer": name, "status": "the user didn't approve; nothing was sent"}
+    reply = printer.api(method, path, params, body if method != "GET" else None,
+                        timeout=float(args.get("timeout_s") or 60))
+    out: Dict[str, Any] = {"printer": name, "request": f"{method} {full}", **reply}
+    if "result" in out:
+        out["result"] = _hide_secrets(out["result"])
+    for key in ("result", "text"):
+        if key in out:
+            text = out[key] if isinstance(out[key], str) else json.dumps(out[key], separators=(",", ":"))
+            if len(text) > SERVER_MAX_CHARS:
+                out[key] = text[:SERVER_MAX_CHARS]
+                out["truncated"] = (f"only the first {SERVER_MAX_CHARS} of {len(text)} characters; ask for less "
+                                    "(fewer objects or fields, a count, a smaller file)")
+    return out
+
+
+def moonraker(args: Dict[str, Any]) -> Dict[str, Any]:
+    return _server_call("moonraker", args)
+
+
+def octoprint(args: Dict[str, Any]) -> Dict[str, Any]:
+    return _server_call("octoprint", args)
 
 
 # ---- other plugins: Post Processing scripts, installed plugins, automatic slicing ----------------------------------
@@ -2805,6 +3003,62 @@ TOOLS = [
       "inputSchema": {"type": "object", "properties": {
           "printer": {"type": "string", "description": "Part of the printer's Cura name or host name; empty = all"}},
           "additionalProperties": False}}, printer_status),
+    ({"name": "moonraker",
+      "description": "Call any Moonraker endpoint on a Klipper printer connected in Cura (Moonraker's HTTP API, "
+                     "https://moonraker.readthedocs.io/en/latest/web_api/). GET reads without asking. Anything that "
+                     "does something (POST, DELETE, and G-code, printing, restarts, emergency stop, reboot, "
+                     "shutdown) is shown to the user on a Send / Don't send card first. Useful reads: "
+                     "/printer/info, /server/info, /machine/system_info, /machine/proc_stats, /printer/objects/list, "
+                     "/printer/objects/query (params: object name -> comma-separated fields, or null for all, e.g. "
+                     "{\"toolhead\": null, \"extruder\": \"temperature,target,pressure_advance\", "
+                     "\"configfile\": \"settings\"}), /printer/gcode/help (every command and macro), "
+                     "/server/gcode_store {count} (console), /server/temperature_store, /server/files/list "
+                     "{root: gcodes|config}, /server/files/metadata {filename}, /server/files/gcodes/<path> or "
+                     "/server/files/config/printer.cfg (a file's text), /server/history/list, "
+                     "/server/history/totals, /server/job_queue/status, /machine/update/status, "
+                     "/machine/device_power/devices, /server/database/list, /printer/query_endstops/status. "
+                     "Actions: POST /printer/gcode/script {script} (any G-code or macro: homing, moving, "
+                     "temperatures, PID/input-shaper/bed-mesh calibration, SAVE_CONFIG ...), POST "
+                     "/printer/print/start {filename}, pause/resume/cancel, /printer/emergency_stop, "
+                     "/printer/restart, /printer/firmware_restart, /server/files/move|copy|directory, DELETE "
+                     "/server/files/gcodes/<path>, /server/job_queue/job, /machine/device_power/device {device, "
+                     "action}, /machine/update/upgrade {name}, /machine/services/restart {service}. Uploading "
+                     "G-code from Cura is send_to_printer. /access (sign-in, API keys) is refused.",
+      "inputSchema": {"type": "object", "properties": {
+          "printer": {"type": "string", "description": "Part of the printer's Cura name or host name; empty = active"},
+          "method": {"type": "string", "enum": ["GET", "POST", "DELETE"]},
+          "path": {"type": "string", "description": "e.g. /printer/objects/query"},
+          "params": {"type": "object", "description": "Query arguments; null or \"\" for a bare key"},
+          "body": {"type": "object", "description": "JSON body for POST endpoints that take one"},
+          "reason": {"type": "string", "description": "One sentence shown on the card for actions"},
+          "timeout_s": {"type": "number", "description": "Default 60; longer for slow G-code such as calibration"}},
+          "required": ["path"], "additionalProperties": False}}, moonraker),
+    ({"name": "octoprint",
+      "description": "Call any OctoPrint endpoint on a printer connected in Cura through OctoPrint (OctoPrint's REST "
+                     "API, https://docs.octoprint.org/en/master/api/, and its plugins' APIs). GET reads without "
+                     "asking. Anything that does something (POST, PUT, PATCH, DELETE: G-code, moves, temperatures, "
+                     "starting/cancelling, connecting, restarts, reboot, updates, plugin changes) is shown to the user "
+                     "on a Send / Don't send card first. Useful reads: /api/version, /api/server, /api/connection, "
+                     "/api/printer (state, temperatures, SD), /api/job, /api/files {recursive: true}, "
+                     "/api/files/local/<path>, /downloads/files/local/<path> (a file's G-code), /api/printerprofiles, "
+                     "/api/settings (keys hidden), /api/system/commands, /api/timelapse, /api/logs, "
+                     "/plugin/pluginmanager/plugins, /api/plugin/<id> (a plugin's own API). Actions: POST "
+                     "/api/printer/command {commands: [...]} (any G-code), /api/printer/printhead {command: jog|home, "
+                     "...}, /api/printer/tool {command: target|extrude|select, ...}, /api/printer/bed {command: "
+                     "target, target}, /api/job {command: start|cancel|restart|pause, action: pause|resume|toggle}, "
+                     "/api/files/local/<path> {command: select|copy|move, print}, /api/connection {command: "
+                     "connect|disconnect}, DELETE /api/files/local/<path>, /api/system/commands/core/"
+                     "<restart|reboot|shutdown>, /api/plugin/<id> {command, ...}. Uploading G-code from Cura is "
+                     "send_to_printer. Sign-in, users and API keys are refused; key-like fields in replies are hidden.",
+      "inputSchema": {"type": "object", "properties": {
+          "printer": {"type": "string", "description": "Part of the printer's Cura name or host name; empty = active"},
+          "method": {"type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"]},
+          "path": {"type": "string", "description": "e.g. /api/printer"},
+          "params": {"type": "object", "description": "Query arguments"},
+          "body": {"type": "object", "description": "JSON body; most OctoPrint actions take one"},
+          "reason": {"type": "string", "description": "One sentence shown on the card for actions"},
+          "timeout_s": {"type": "number", "description": "Default 60"}},
+          "required": ["path"], "additionalProperties": False}}, octoprint),
     ({"name": "show_layer",
       "description": "Open Cura's Preview and move the layer slider to a layer (numbered from 1, as on the slider) "
                      "or to the layer at a height in mm; slices first if needed. from_layer sets the slider's bottom "

@@ -85,6 +85,12 @@ SYSTEM_PROMPT = """You are working inside UltiMaker Cura for the user, through t
   switch_printer changes the active printer; when the user has several, suggest the one whose nozzle and size suit
   the part (a bigger nozzle for big, coarse or fast parts). Check printer_status first: never try to start while a
   printer is busy.
+- moonraker (Klipper printers) and octoprint (OctoPrint printers) reach everything else on the printer's server:
+  read its state, config, objects, console, files, history, plugins, system and update status freely; G-code or
+  macros, moves, temperatures, starting/deleting files, connecting, restarts, power devices, updates and plugin
+  changes each show the user a card first. Read before acting (the printer's state; /printer/gcode/help for
+  Klipper's macros), say what a command will do, and never send moves, heating or SAVE_CONFIG the user didn't ask
+  for. Use printer_status / print_control / send_to_printer where they fit.
 - get_machine_gcode / change_machine_gcode read and change the start/end G-code; the user approves a diff.
   Keep Cura's {placeholders} and make the smallest change that does the job.
 - Per-object: set_object_settings / clear_object_settings (one object's own settings) and add_region (support
@@ -1334,6 +1340,12 @@ class AIPrintAssistant(QObject, Extension):
             return f"Transforming {args.get('name', '')}: " + ", ".join(p for p in parts if p)
         if name == "send_to_printer":
             return "Sending to the printer" + (" (upload only)" if args.get("start") is False else "")
+        if name == "moonraker":
+            return f"Moonraker: {str(args.get('method') or 'GET').upper()} {args.get('path', '')}" + (
+                f" on {args['printer']}" if args.get("printer") else "")
+        if name == "octoprint":
+            return f"OctoPrint: {str(args.get('method') or 'GET').upper()} {args.get('path', '')}" + (
+                f" on {args['printer']}" if args.get("printer") else "")
         if name == "print_control":
             return f"{str(args.get('action', '')).capitalize()} on {args.get('printer', '')}"
         if name == "compare_slices":
